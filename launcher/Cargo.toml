@@ -12,10 +12,12 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6.2", features = ["native-activity"] }
+base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
 jni = "0.21.1"
 log = "0.4"
+smartbox-q2-core = { path = "core" }
 
 [package.metadata.android]
 package = "local.smartboxq2.launcher"

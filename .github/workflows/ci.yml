@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    name: Rust core and host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo test -p smartbox-q2-core
+      - run: cargo test -p smartbox-q2-launcher
+      - run: cargo clippy -p smartbox-q2-core -- -D warnings
+
+  android-check:
+    name: Android targets check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --target aarch64-linux-android -p smartbox-q2-launcher
+      - run: cargo check --target armv7-linux-androideabi -p smartbox-q2-launcher
+
+  apk:
+    name: Q2 Home APK (arm64-v8a + armeabi-v7a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+      - name: Build native libraries
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a \
+            -o launcher/android/app/src/main/jniLibs \
+            build --release -p smartbox-q2-launcher
+          ls -l launcher/android/app/src/main/jniLibs/*/libmain.so
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build APK
+        working-directory: launcher/android
+        run: gradle --no-daemon assembleDebug
+      - name: Verify ABIs and copy artifact
+        run: |
+          apk=$(find launcher/android/app/build/outputs/apk/debug -name '*.apk' | head -n 1)
+          unzip -l "$apk" | tee apk-contents.txt
+          grep -q 'lib/arm64-v8a/libmain.so' apk-contents.txt
+          grep -q 'lib/armeabi-v7a/libmain.so' apk-contents.txt
+          cp "$apk" SmartBoxQ2Home-debug.apk
+          sha256sum SmartBoxQ2Home-debug.apk > SmartBoxQ2Home-debug.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmartBoxQ2Home-debug
+          path: |
+            SmartBoxQ2Home-debug.apk
+            SmartBoxQ2Home-debug.apk.sha256
+
+  blood:
+    name: Blood CLI (check, test, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Show Blood version
+        run: blood --version
+      - name: Check, test, build
+        working-directory: cli
+        run: |
+          blood check
+          blood test
+          blood build
+          ./smartbox_q2 --version

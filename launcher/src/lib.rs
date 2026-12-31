@@ -5,12 +5,14 @@
 mod android_api;
 #[cfg(target_os = "android")]
 mod app;
-#[cfg(target_os = "android")]
-mod service;
 #[cfg(any(target_os = "android", test))]
 mod model;
 #[cfg(any(target_os = "android", test))]
 mod navigation;
+#[cfg(target_os = "android")]
+mod service;
+#[cfg(target_os = "android")]
+mod shell;
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]

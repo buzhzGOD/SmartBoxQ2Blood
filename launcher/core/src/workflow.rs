@@ -11,8 +11,8 @@ use crate::model::{
 };
 use crate::policy::{assert_safe_target, PACKAGE_NAME_PATTERN};
 use crate::profile::{
-    facts_for_profile, missing_and_unexpected, non_empty_string, sorted_keys,
-    validate_constraints, PROFILE_HASH_PATTERN,
+    facts_for_profile, missing_and_unexpected, non_empty_string, sorted_keys, validate_constraints,
+    PROFILE_HASH_PATTERN,
 };
 use crate::snapshot::{collect_snapshot, snapshot_json};
 use crate::storage::{device_key, digest, read_json, timestamp, verification_token, write_json};
@@ -297,8 +297,7 @@ pub fn apply_plan(
         ));
     }
     let snapshot = &plan.snapshot;
-    let (backup, mut manifest) =
-        create_backup(data_root, &plan.profile, snapshot, &plan.facts)?;
+    let (backup, mut manifest) = create_backup(data_root, &plan.profile, snapshot, &plan.facts)?;
     observer(ApplyEvent::BackupCreated {
         backup_dir: backup.display().to_string(),
     });
@@ -499,6 +498,11 @@ pub fn constraint_mismatches(profile: &Profile, snapshot: &DeviceSnapshot) -> Ve
 /// Список ключей верхнего уровня для сообщений об ошибках импорта.
 pub fn profile_keys(raw: &Value) -> Vec<String> {
     raw.as_object()
-        .map(|object| sorted_keys(object).into_iter().map(str::to_string).collect())
+        .map(|object| {
+            sorted_keys(object)
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }

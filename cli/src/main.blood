@@ -1,0 +1,205 @@
+﻿namespace smartbox_q2
+
+struct Flags {
+    adb_path: Option<str>
+    data_root: Option<str>
+    serial: Option<str>
+    profile: Option<str>
+    backup: Option<str>
+    apk: Option<str>
+    token: Option<str>
+    apply: bool
+    positionals: Vec<str>
+}
+
+priv fn empty_flags() -> Flags {
+    Flags {
+        adb_path: Option.None,
+        data_root: Option.None,
+        serial: Option.None,
+        profile: Option.None,
+        backup: Option.None,
+        apk: Option.None,
+        token: Option.None,
+        apply: false,
+        positionals: [],
+    }
+}
+
+priv fn parse_flags(args: Vec<str>) -> Result<Flags, Err> {
+    let f = empty_flags()
+    let i: u64 = 0
+    while i < args.clone().len() {
+        let a = (args.get(i) ?? "").clone()
+        let next_value: Option<str> = Option.None
+        let name = a.clone()
+        if a.starts_with("--") && a.contains("=") {
+            let pair = a.split_once("=") catch { std.NotFound { .. } => { name = a.clone(); std.text.Pair { before: a.clone(), after: "".clone() } } }
+            name = pair.before.clone()
+            next_value = Option.Some(pair.after.clone())
+        } else if a.starts_with("--") && i + 1 < args.clone().len() {
+            next_value = Option.Some((args.get(i + 1) ?? "").clone())
+        }
+        match name.clone() {
+            "--adb-path" => {
+                let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--adb-path требует значение")) }
+                f.adb_path = Option.Some(v)
+                i = i + 2
+            }
+            "--data-root" => {
+                let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--data-root требует значение")) }
+                f.data_root = Option.Some(v)
+                i = i + 2
+            }
+            "--serial" => {
+                let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--serial требует значение")) }
+                f.serial = Option.Some(v)
+                i = i + 2
+            }
+            "--profile" => {
+                let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--profile требует значение")) }
+                f.profile = Option.Some(v)
+                i = i + 2
+            }
+            "--backup" => {
+                let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--backup требует значение")) }
+                f.backup = Option.Some(v)
+                i = i + 2
+            }
+            "--apk" => {
+                let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--apk требует значение")) }
+                f.apk = Option.Some(v)
+                i = i + 2
+            }
+            "--token" => {
+                let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--token требует значение")) }
+                f.token = Option.Some(v)
+                i = i + 2
+            }
+            "--apply" => {
+                f.apply = true
+                i = i + 1
+            }
+            _ => {
+                if a.starts_with("--") {
+                    return Result.Err(data("неизвестный параметр: $a"))
+                }
+                f.positionals.push(a.clone())
+                i = i + 1
+            }
+        }
+    }
+    Result.Ok(f)
+}
+
+priv fn require_flag(value: Option<str>, name: str) -> Result<str, Err> {
+    match value {
+        .Some(v) => Result.Ok(v.clone()),
+        .None => Result.Err(data("не указан обязательный параметр $name")),
+    }
+}
+
+priv fn run_command(argv: Vec<str>) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.sys.Stdio, std.sys.FsSys } {
+    if argv.clone().len() == 0 {
+        return Result.Err(data("не указана команда. Используйте: doctor, devices, diagnose, profile-validate, plan, apply, restore, install-launcher, open-home-selector"))
+    }
+    let command = (argv.get(0) ?? "").clone()
+    if command == "--version" || command == "-V" {
+        print_out("smartbox-q2 0.2.0\n")
+        return Result.Ok(0u64)
+    }
+    if command == "--help" || command == "-h" || command == "help" {
+        print_help()
+        return Result.Ok(0u64)
+    }
+    let rest: Vec<str> = []
+    let j: u64 = 1
+    while j < argv.clone().len() {
+        rest.push((argv.get(j) ?? "").clone())
+        j = j + 1
+    }
+    if command == "profile-validate" {
+        let f = parse_flags(rest.clone())?
+        let path = match f.profile.clone() {
+            .Some(p) => p.clone(),
+            .None => (f.positionals.get(0) ?? "").clone()
+        }
+        if path == "" {
+            return Result.Err(data("не указан путь к профилю"))
+        }
+        return cmd_profile_validate(path)
+    }
+    let flags = parse_flags(rest.clone())?
+    match command.clone() {
+        "doctor" => {
+            let adb = resolve_adb(flags.adb_path.clone())?
+            cmd_doctor(adb)
+        }
+        "devices" => {
+            let adb = resolve_adb(flags.adb_path.clone())?
+            cmd_devices(adb)
+        }
+        "diagnose" => {
+            let adb = resolve_adb(flags.adb_path.clone())?
+            let serial = require_flag(flags.serial.clone(), "--serial")?
+            let root = resolve_data_root(flags.data_root.clone(), current_dir())
+            cmd_diagnose(adb, root, serial)
+        }
+        "plan" => {
+            let adb = resolve_adb(flags.adb_path.clone())?
+            let serial = require_flag(flags.serial.clone(), "--serial")?
+            let profile = require_flag(flags.profile.clone(), "--profile")?
+            cmd_plan(adb, serial, profile)
+        }
+        "apply" => {
+            let adb = resolve_adb(flags.adb_path.clone())?
+            let serial = require_flag(flags.serial.clone(), "--serial")?
+            let profile = require_flag(flags.profile.clone(), "--profile")?
+            let root = resolve_data_root(flags.data_root.clone(), current_dir())
+            cmd_apply(adb, root, serial, profile, flags.apply, flags.token.clone())
+        }
+        "restore" => {
+            let adb = resolve_adb(flags.adb_path.clone())?
+            let serial = require_flag(flags.serial.clone(), "--serial")?
+            let backup = require_flag(flags.backup.clone(), "--backup")?
+            cmd_restore(adb, serial, backup, flags.apply, flags.token.clone())
+        }
+        "install-launcher" => {
+            let adb = resolve_adb(flags.adb_path.clone())?
+            let serial = require_flag(flags.serial.clone(), "--serial")?
+            let apk = require_flag(flags.apk.clone(), "--apk")?
+            cmd_install_launcher(adb, serial, apk, flags.apply)
+        }
+        "open-home-selector" => {
+            let adb = resolve_adb(flags.adb_path.clone())?
+            let serial = require_flag(flags.serial.clone(), "--serial")?
+            cmd_open_home_selector(adb, serial)
+        }
+        _ => Result.Err(data("неизвестная команда: $command")),
+    }
+}
+
+pub fn current_dir() -> str needs { std.sys.FsSys } {
+    std.sys.cwd() catch { std.sys.IoError { .. } => ".".clone() }
+}
+
+pub fn print_help() needs { std.sys.Stdio } {
+    print_out("smartbox-q2 0.2.0 — управление Q2 через ADB\n\nКоманды:\n  doctor                         проверить ADB и список устройств\n  devices                        список устройств\n  diagnose --serial S            собрать диагностику\n  profile-validate PROFILE       проверить профиль\n  plan --serial S --profile P    составить план (dry-run)\n  apply --serial S --profile P --apply [--token T]\n  restore --serial S --backup DIR --apply [--token T]\n  install-launcher --serial S --apk A.apk [--apply]\n  open-home-selector --serial S\n\nГлобальные параметры: --adb-path PATH, --data-root DIR\n")
+}
+
+pub fn main() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.sys.Stdio, std.sys.FsSys } {
+    let raw_args = std.os.args()
+    let argv: Vec<str> = []
+    for a in raw_args {
+        argv.push(a.clone())
+    }
+    let code = match run_command(argv) {
+        .Ok(c) => c,
+        .Err(err) => {
+            let msg = std.text.trim(err.message.clone()).clone()
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("ОШИБКА: $msg\n")) catch { std.sys.IoError { .. } => {} }
+            2u64
+        }
+    }
+    std.os.exit(code.to_u8())
+}

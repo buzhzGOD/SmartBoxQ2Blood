@@ -30,11 +30,13 @@ pub fn digest(value: &Value) -> String {
 
 pub fn read_json(path: &Path) -> Result<Value> {
     let text = fs::read_to_string(path).map_err(|error| {
-        Q2Error::data(format!("Не удалось прочитать JSON {}: {error}", path.display()))
+        Q2Error::data(format!(
+            "Не удалось прочитать JSON {}: {error}",
+            path.display()
+        ))
     })?;
-    let value: Value = serde_json::from_str(&text).map_err(|error| {
-        Q2Error::data(format!("Некорректный JSON {}: {error}", path.display()))
-    })?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| Q2Error::data(format!("Некорректный JSON {}: {error}", path.display())))?;
     if !value.is_object() {
         return Err(Q2Error::data(format!(
             "JSON верхнего уровня должен быть объектом: {}",
@@ -84,10 +86,16 @@ pub fn write_json(path: &Path, value: &Value) -> Result<()> {
                 ))
             })?;
         temp.write_all(text.as_bytes()).map_err(|error| {
-            Q2Error::data(format!("Не удалось записать {}: {error}", temp_path.display()))
+            Q2Error::data(format!(
+                "Не удалось записать {}: {error}",
+                temp_path.display()
+            ))
         })?;
         temp.sync_all().map_err(|error| {
-            Q2Error::data(format!("Не удалось сбросить на диск {}: {error}", temp_path.display()))
+            Q2Error::data(format!(
+                "Не удалось сбросить на диск {}: {error}",
+                temp_path.display()
+            ))
         })?;
         drop(temp);
         fs::rename(&temp_path, path).map_err(|error| {

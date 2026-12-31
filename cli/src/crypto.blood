@@ -1,0 +1,53 @@
+﻿namespace smartbox_q2
+
+pub fn hex_lower(bytes: [u8]) -> str {
+    std.enc.hex_str(bytes)
+}
+
+pub fn hex_upper(bytes: [u8]) -> str {
+    std.enc.hex_str_in(bytes, std.enc.Case.Upper)
+}
+
+pub fn sha256_hex(data: [u8]) -> str {
+    let digest = std.crypto.sha256(data)
+    std.enc.hex_32(digest)
+}
+
+pub fn sha256_of_value(value: std.json.Value) -> str {
+    let text = canonical_json(value)
+    sha256_hex(std.bytes.of_str(text))
+}
+
+pub fn device_key(serial: str, fingerprint: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    std.bytes.Bytes.push_str(mut bytes, serial)
+    std.bytes.Bytes.push_byte(mut bytes, 0u8)
+    std.bytes.Bytes.push_str(mut bytes, fingerprint)
+    let digest = std.crypto.sha256(std.bytes.Bytes.view_of(bytes))
+    let hex = std.enc.hex_32(digest)
+    hex[0..16].clone()
+}
+
+pub fn verification_token(serial: str, profile_hash: str, count: u64) -> str {
+    let bytes = std.bytes.Bytes.new()
+    std.bytes.Bytes.push_str(mut bytes, serial)
+    std.bytes.Bytes.push_byte(mut bytes, 0u8)
+    std.bytes.Bytes.push_str(mut bytes, profile_hash)
+    std.bytes.Bytes.push_byte(mut bytes, 0u8)
+    std.bytes.Bytes.push_str(mut bytes, "$count")
+    let digest = std.crypto.sha256(std.bytes.Bytes.view_of(bytes))
+    let hex = std.enc.hex_32(digest)
+    let head = hex[0..12].clone()
+    std.text.ascii_upper_str(head)
+}
+
+test "device key golden" {
+    let key = device_key("Q2GOLDEN0001", "SmartBox/q2/q2:10/Q2.2026/1:user/release-keys")
+    assert key == "5549cf81e5cbf70f"
+}
+
+test "apply and restore tokens golden" {
+    let hash = "e4d93bccc97bc77832790798c57eda4aa8926e21d19d72674b882ea4c676e59d"
+    assert verification_token("Q2GOLDEN0001", hash, 2u64) == "30FE972F01FD"
+    assert verification_token("Q2GOLDEN0001", hash, 1u64) == "7BAE0C75AAA0"
+}

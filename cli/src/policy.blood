@@ -1,0 +1,168 @@
+﻿namespace smartbox_q2
+
+priv fn is_name_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn is_name_char(b: u8) -> bool {
+    is_name_start(b) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+pub fn is_valid_package_name(name: str) -> bool {
+    let n = name.len()
+    if n == 0 {
+        return false
+    }
+    let segments: u64 = 0
+    let at_start: bool = true
+    let i: u64 = 0
+    while i < n {
+        let b = name.byte(i)
+        if b == 46u8 {
+            if at_start {
+                return false
+            }
+            segments = segments + 1
+            at_start = true
+        } else if at_start {
+            if !is_name_start(b) {
+                return false
+            }
+            at_start = false
+        } else if !is_name_char(b) {
+            return false
+        }
+        i = i + 1
+    }
+    if at_start {
+        return false
+    }
+    segments >= 2
+}
+
+const EXACT_PROTECTED: [str; 12] = [
+    "android",
+    "com.android.systemui",
+    "com.android.settings",
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+    "com.android.packageinstaller",
+    "com.google.android.packageinstaller",
+    "com.android.shell",
+    "com.android.adb",
+    "com.google.android.gms",
+    "com.android.vending",
+    "com.google.android.gsf",
+]
+
+priv fn has_token(name_lower: str, keywords: [str]) -> bool {
+    let n = name_lower.len()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= n {
+        let at_sep = i == n || name_lower.byte(i) == 46u8 || name_lower.byte(i) == 95u8 || name_lower.byte(i) == 45u8
+        if at_sep {
+            if i > start {
+                let token = name_lower[start..i].clone()
+                for keyword in keywords {
+                    if token == keyword.clone() {
+                        return true
+                    }
+                }
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    false
+}
+
+priv fn matches_protected_pattern(name_lower: str) -> bool {
+    has_token(name_lower, ["settings", "systemui", "permissioncontroller", "packageinstaller"])
+        || has_token(name_lower, ["setupwizard", "provision", "inputmethod", "ime", "bluetooth", "wifi", "network"])
+        || has_token(name_lower, ["deviceadmin", "devicepolicy", "managedprovisioning", "ota", "updater"])
+}
+
+pub fn protection_reason(fact: PackageFact) -> Option<str> {
+    for exact in EXACT_PROTECTED {
+        if fact.name == exact.clone() {
+            return Option.Some("пакет относится к обязательному системному компоненту")
+        }
+    }
+    if fact.is_current_home {
+        return Option.Some("пакет является текущим обработчиком Home")
+    }
+    if fact.is_home_handler {
+        return Option.Some("пакет зарегистрирован как резервный обработчик Home")
+    }
+    if fact.is_active_ime {
+        return Option.Some("пакет является активной экранной клавиатурой")
+    }
+    let user_app = false
+    match fact.apk_path {
+        .Some(path) => {
+            if path.starts_with("/data/app/") {
+                user_app = true
+            }
+        }
+        .None => {}
+    }
+    if !user_app {
+        return Option.Some("разрешено отключать только пользовательские приложения из /data/app")
+    }
+    let lower = std.text.ascii_lower_str(fact.name.clone())
+    if matches_protected_pattern(lower) {
+        return Option.Some("имя пакета похоже на защищённую системную роль")
+    }
+    Option.None
+}
+
+pub fn assert_safe_target(fact: PackageFact) -> Result<u64, Err> {
+    match protection_reason(fact.clone()) {
+        .Some(reason) => return Result.Err(policy("${fact.name}: $reason"))
+        .None => {}
+    }
+    if !fact.enabled {
+        return Result.Err(policy("${fact.name}: пакет уже отключён или имеет неизвестное состояние"))
+    }
+    Result.Ok(1u64)
+}
+
+test "package name validation" {
+    assert is_valid_package_name("com.example.ads")
+    assert !is_valid_package_name("single")
+    assert !is_valid_package_name("com..bad")
+    assert !is_valid_package_name("com.1bad")
+    assert !is_valid_package_name("")
+}
+
+test "protection rules" {
+    let fact = PackageFact {
+        name: "com.example.ads",
+        apk_path: Option.Some("/data/app/com.example.ads-1/base.apk"),
+        is_home_handler: false,
+        is_current_home: false,
+        is_active_ime: false,
+        enabled: true,
+    }
+    assert protection_reason(fact.clone()) is .None
+    assert assert_safe_target(fact).is_ok()
+    let sys = PackageFact {
+        name: "com.android.settings",
+        apk_path: Option.Some("/data/app/x/base.apk"),
+        is_home_handler: false,
+        is_current_home: false,
+        is_active_ime: false,
+        enabled: true,
+    }
+    assert protection_reason(sys) is .Some(_)
+    let wifi = PackageFact {
+        name: "com.example.wifi_boost",
+        apk_path: Option.Some("/data/app/x/base.apk"),
+        is_home_handler: false,
+        is_current_home: false,
+        is_active_ime: false,
+        enabled: true,
+    }
+    assert protection_reason(wifi) is .Some(_)
+}

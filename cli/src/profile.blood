@@ -1,0 +1,302 @@
+﻿namespace smartbox_q2
+
+const PROFILE_REQUIRED: [str; 6] = [
+    "schemaVersion",
+    "profileId",
+    "targetConstraints",
+    "operation",
+    "userId",
+    "packages",
+]
+
+const PROFILE_ALLOWED: [str; 8] = [
+    "schemaVersion",
+    "profileId",
+    "targetConstraints",
+    "operation",
+    "userId",
+    "packages",
+    "name",
+    "description",
+]
+
+const CONSTRAINT_KEYS: [str; 4] = ["fingerprint", "apiLevel", "manufacturer", "model"]
+
+const PACKAGE_KEYS: [str; 3] = ["package", "rationale", "riskLevel"]
+
+priv fn contains_str(items: [str], needle: str) -> bool {
+    for item in items {
+        if item == needle.clone() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn object_keys(value: std.json.Value) -> Vec<str> {
+    match value {
+        .Object { keys, .. } => {
+            let out: Vec<str> = []
+            for key in std.buf.view_of(keys) {
+                out.push(key.clone())
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+pub fn sorted_keys(value: std.json.Value) -> Vec<str> {
+    let out = object_keys(value.clone())
+    out.sort_by { a, b => std.text.cmp(a.clone(), b.clone()) }
+    out
+}
+
+pub fn non_empty_string(value: std.json.Value) -> Option<str> {
+    match value {
+        .Str { value: text } => {
+            if std.text.trim(text.clone()).len() > 0 {
+                Option.Some(text.clone())
+            } else {
+                Option.None
+            }
+        }
+        _ => Option.None
+    }
+}
+
+pub fn parse_profile(raw: std.json.Value) -> Result<Profile, Err> {
+    if !std.json.Value.is_object(raw.clone()) {
+        return Result.Err(data("Профиль должен быть JSON-объектом"))
+    }
+    let keys = sorted_keys(raw.clone())
+    let missing: Vec<str> = []
+    for key in PROFILE_REQUIRED {
+        if !contains_str(keys.clone(), key.clone()) {
+            missing.push(key.clone())
+        }
+    }
+    if missing.len() > 0 {
+        return Result.Err(data("Профиль не содержит обязательные поля: ${std.text.join(missing, ", ")}"))
+    }
+    let unexpected: Vec<str> = []
+    for key in keys.clone() {
+        if !contains_str(PROFILE_ALLOWED, key.clone()) {
+            unexpected.push(key.clone())
+        }
+    }
+    if unexpected.len() > 0 {
+        return Result.Err(data("Профиль содержит неподдерживаемые поля: ${std.text.join(unexpected, ", ")}"))
+    }
+    let schema = raw.get("schemaVersion") ?? std.json.Value.Null
+    let operation = raw.get("operation") ?? std.json.Value.Null
+    let user_id = raw.get("userId") ?? std.json.Value.Null
+    let valid_header = std.json.Value.as_u64(schema.clone()) == Option.Some(1u64)
+        && std.json.Value.as_str(operation.clone()) == Option.Some("disable-user")
+        && std.json.Value.as_u64(user_id.clone()) == Option.Some(0u64)
+    if !valid_header {
+        return Result.Err(data("MVP принимает только profile schemaVersion=1, operation=disable-user, userId=0"))
+    }
+    let profile_id = match non_empty_string(raw.get("profileId") ?? std.json.Value.Null) {
+        .Some(text) => text,
+        .None => return Result.Err(data("profileId должен быть непустой строкой"))
+    }
+    for field in ["name".clone(), "description".clone()] {
+        match raw.get_view(field.clone()) {
+            .Some(value) => {
+                if !std.json.Value.is_str(value.clone()) {
+                    return Result.Err(data("${field} должен быть строкой"))
+                }
+            }
+            .None => {}
+        }
+    }
+    let constraints_raw = raw.get("targetConstraints") ?? std.json.Value.Null
+    if !std.json.Value.is_object(constraints_raw.clone()) || object_keys(constraints_raw.clone()).len() == 0 {
+        return Result.Err(data("targetConstraints должен точно привязывать профиль к диагностированному устройству"))
+    }
+    let constraint_keys = sorted_keys(constraints_raw.clone())
+    let unsupported: Vec<str> = []
+    for key in constraint_keys.clone() {
+        if !contains_str(CONSTRAINT_KEYS, key.clone()) {
+            unsupported.push(key.clone())
+        }
+    }
+    if unsupported.len() > 0 {
+        return Result.Err(data("targetConstraints содержит неподдерживаемые поля: ${std.text.join(unsupported, ", ")}"))
+    }
+    let constraints: Vec<(str, str)> = []
+    for key in constraint_keys.clone() {
+        let value = constraints_raw.get(key.clone()) ?? std.json.Value.Null
+        let text: str = if key == "apiLevel" {
+            let as_text: Option<str> = match std.json.Value.as_str(value.clone()) {
+                .Some(t) => if std.text.trim(t.clone()).len() > 0 { Option.Some(t.clone()) } else { Option<str>.None }
+                .None => Option<str>.None
+            }
+            match as_text {
+                .Some(t) => t,
+                .None => match std.json.Value.as_i64(value.clone()) {
+                    .Some(n) => "${n}",
+                    .None => match std.json.Value.as_u64(value.clone()) {
+                        .Some(n) => "${n}",
+                        .None => return Result.Err(data("targetConstraints.${key} имеет недопустимое значение"))
+                    }
+                }
+            }
+        } else {
+            match non_empty_string(value.clone()) {
+                .Some(t) => t,
+                .None => return Result.Err(data("targetConstraints.${key} имеет недопустимое значение"))
+            }
+        }
+        constraints.push((key.clone(), text))
+    }
+    let packages_raw = raw.get("packages") ?? std.json.Value.Null
+    if !std.json.Value.is_array(packages_raw.clone()) || std.json.Value.len(packages_raw.clone()) == 0 {
+        return Result.Err(data("packages должен быть непустым списком объектов"))
+    }
+    let package_items = match packages_raw.clone() {
+        .List { items } => items,
+        _ => return Result.Err(data("packages должен быть непустым списком объектов"))
+    }
+    let names: Vec<str> = []
+    for item in std.buf.view_of(package_items.clone()) {
+        if !std.json.Value.is_object(item.clone()) {
+            return Result.Err(data("packages должен быть непустым списком объектов"))
+        }
+        let name = match std.json.Value.as_str(item.get("package") ?? std.json.Value.Null) {
+            .Some(n) => n.clone(),
+            .None => return Result.Err(data("каждая запись packages должна иметь уникальное корректное поле package"))
+        }
+        if !is_valid_package_name(name.clone()) || contains_str(names.clone(), name.clone()) {
+            return Result.Err(data("каждая запись packages должна иметь уникальное корректное поле package"))
+        }
+        names.push(name.clone())
+    }
+    let packages: Vec<ProfilePackage> = []
+    for item in std.buf.view_of(package_items) {
+        if !std.json.Value.is_object(item.clone()) {
+            return Result.Err(data("каждая запись packages должна быть объектом"))
+        }
+        let item_keys = sorted_keys(item.clone())
+        let ok_keys = item_keys.len() == 3
+        for key in item_keys.clone() {
+            if !contains_str(PACKAGE_KEYS, key.clone()) {
+                ok_keys = false
+            }
+        }
+        if !ok_keys {
+            return Result.Err(data("каждая запись packages должна содержать только package, rationale и riskLevel"))
+        }
+        let package = match std.json.Value.as_str(item.get("package") ?? std.json.Value.Null) {
+            .Some(n) => n.clone(),
+            .None => return Result.Err(data("каждая запись packages должна быть объектом"))
+        }
+        let rationale = match non_empty_string(item.get("rationale") ?? std.json.Value.Null) {
+            .Some(t) => t,
+            .None => return Result.Err(data("rationale должен быть непустым текстом"))
+        }
+        let risk_level = match std.json.Value.as_str(item.get("riskLevel") ?? std.json.Value.Null) {
+            .Some(r) => {
+                if r == "low" || r == "medium" { r.clone() } else { return Result.Err(data("riskLevel должен быть low или medium")) }
+            }
+            .None => return Result.Err(data("riskLevel должен быть low или medium"))
+        }
+        packages.push(ProfilePackage { package: package, rationale: rationale, risk_level: risk_level })
+    }
+    let id = profile_id.clone()
+    Result.Ok(Profile { raw: raw.clone(), id: id.clone(), name: id.clone(), constraints: constraints, packages: packages })
+}
+
+pub fn snapshot_property(snapshot: DeviceSnapshot, name: str) -> str {
+    for entry in snapshot.properties.clone() {
+        if entry.0 == name {
+            return entry.1.clone()
+        }
+    }
+    ""
+}
+
+pub fn snapshot_fingerprint(snapshot: DeviceSnapshot) -> str {
+    snapshot_property(snapshot, "ro.build.fingerprint")
+}
+
+pub fn constraint_mismatches(profile: Profile, snapshot: DeviceSnapshot) -> Vec<str> {
+    let actual: Vec<(str, str)> = [
+        ("fingerprint", snapshot_fingerprint(snapshot.clone())),
+        ("apiLevel", snapshot_property(snapshot.clone(), "ro.build.version.sdk")),
+        ("manufacturer", snapshot_property(snapshot.clone(), "ro.product.manufacturer")),
+        ("model", snapshot_property(snapshot.clone(), "ro.product.model")),
+    ]
+    let mismatches: Vec<str> = []
+    for entry in profile.constraints.clone() {
+        let matched = false
+        for pair in actual.clone() {
+            if pair.0 == entry.0 && pair.1 == entry.1 {
+                matched = true
+            }
+        }
+        if !matched {
+            mismatches.push(entry.0.clone())
+        }
+    }
+    mismatches
+}
+
+pub fn validate_constraints(profile: Profile, snapshot: DeviceSnapshot) -> Result<u64, Err> {
+    let mismatches = constraint_mismatches(profile, snapshot)
+    if mismatches.len() > 0 {
+        return Result.Err(policy("Профиль не подходит этому устройству: ${std.text.join(mismatches, ", ")}"))
+    }
+    Result.Ok(1u64)
+}
+
+pub fn facts_for_profile(profile: Profile, snapshot: DeviceSnapshot) -> Result<Vec<PackageFact>, Err> {
+    let facts: Vec<PackageFact> = []
+    for item in profile.packages.clone() {
+        match fact_from_snapshot(snapshot.clone(), item.package.clone()) {
+            .Some(fact) => facts.push(fact),
+            .None => return Result.Err(policy("${item.package}: пакет не установлен для пользователя 0"))
+        }
+    }
+    Result.Ok(facts)
+}
+
+/// Строит план: ограничения устройства, установленность, политика, наличие Home.
+pub fn build_plan(profile: Profile, snapshot: DeviceSnapshot) -> Result<Plan, Err> {
+    match validate_constraints(profile.clone(), snapshot.clone()) {
+        .Ok(_) => {}
+        .Err(err) => return Result.Err(err)
+    }
+    let facts = match facts_for_profile(profile.clone(), snapshot.clone()) {
+        .Ok(f) => f,
+        .Err(err) => return Result.Err(err)
+    }
+    for fact in facts.clone() {
+        match assert_safe_target(fact) {
+            .Ok(_) => {}
+            .Err(err) => return Result.Err(err)
+        }
+    }
+    match snapshot.current_home.clone() {
+        .None => return Result.Err(policy("не удалось надёжно определить обработчик Home; изменения заблокированы"))
+        .Some(_) => {}
+    }
+    if snapshot.home_packages.clone().len() == 0 {
+        return Result.Err(policy("не удалось надёжно определить обработчик Home; изменения заблокированы"))
+    }
+    let hash = sha256_of_value(profile.raw.clone())
+    let token = verification_token(snapshot.serial.clone(), hash.clone(), facts.clone().len())
+    let items: Vec<PlanItem> = []
+    for fact in facts.clone() {
+        items.push(PlanItem { name: fact.name.clone(), apk_path: fact.apk_path.clone() })
+    }
+    Result.Ok(Plan {
+        profile_id: profile.id.clone(),
+        profile_name: profile.id.clone(),
+        profile_hash: hash,
+        token: token,
+        items: items,
+    })
+}
+

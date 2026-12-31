@@ -62,7 +62,10 @@ pub fn protection_reason(fact: &PackageFact) -> Option<&'static str> {
     {
         return Some("разрешено отключать только пользовательские приложения из /data/app");
     }
-    if PROTECTED_PATTERNS.iter().any(|pattern| pattern.is_match(name)) {
+    if PROTECTED_PATTERNS
+        .iter()
+        .any(|pattern| pattern.is_match(name))
+    {
         return Some("имя пакета похоже на защищённую системную роль");
     }
     None

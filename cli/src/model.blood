@@ -1,0 +1,89 @@
+﻿namespace smartbox_q2
+
+pub struct PackageFact {
+    pub name: str
+    pub apk_path: Option<str>
+    pub is_home_handler: bool
+    pub is_current_home: bool
+    pub is_active_ime: bool
+    pub enabled: bool
+}
+
+pub struct PlanItem {
+    pub name: str
+    pub apk_path: Option<str>
+}
+
+pub struct Plan {
+    pub profile_id: str
+    pub profile_name: str
+    pub profile_hash: str
+    pub token: str
+    pub items: Vec<PlanItem>
+}
+
+pub struct ProfilePackage {
+    pub package: str
+    pub rationale: str
+    pub risk_level: str
+}
+
+pub struct Profile {
+    pub raw: std.json.Value
+    pub id: str
+    pub name: str
+    pub constraints: Vec<(str, str)>,
+    pub packages: Vec<ProfilePackage>,
+}
+
+pub struct DeviceSnapshot {
+    pub serial: str
+    pub properties: Vec<(str, str)>,
+    pub current_home: Option<str>,
+    pub home_packages: Vec<str>,
+    pub active_ime: Option<str>,
+    pub packages: Vec<(str, PackageState)>,
+}
+
+pub struct PackageState {
+    pub apk_path: Option<str>,
+    pub enabled: bool
+    pub disabled: bool
+}
+
+pub struct BackupEntry {
+    pub package: str
+    pub original_enabled: bool
+    pub changed: bool
+}
+
+pub struct BackupManifest {
+    pub created_at: str
+    pub serial: str
+    pub fingerprint: str
+    pub profile_hash: str
+    pub current_home: Option<str>,
+    pub packages: Vec<BackupEntry>,
+}
+
+pub fn fact_from_snapshot(snapshot: DeviceSnapshot, name: str) -> Option<PackageFact> {
+    let state_found: Option<PackageState> = Option.None
+    for entry in snapshot.packages.clone() {
+        if entry.0 == name {
+            state_found = Option.Some(entry.1.clone())
+        }
+    }
+    match state_found {
+        .None => Option.None
+        .Some(state) => {
+            Option.Some(PackageFact {
+                name: name.clone(),
+                apk_path: state.apk_path,
+                is_home_handler: snapshot.home_packages.clone().contains(name.clone()),
+                is_current_home: snapshot.current_home.clone() == Option.Some(name.clone()),
+                is_active_ime: snapshot.active_ime.clone() == Option.Some(name.clone()),
+                enabled: state.enabled,
+            })
+        }
+    }
+}

@@ -1,9 +1,11 @@
-//! Прямые JNI-вызовы Android API из Rust. Java/Kotlin-кода в приложении нет:
-//! PackageManager, Intent, SharedPreferences, Toast и RoleManager вызываются через JNI.
+//! Прямые JNI-вызовы Android API из Rust. Java-кода в приложении почти нет:
+//! PackageManager, Intent, SharedPreferences, Toast, RoleManager и Shizuku
+//! вызываются через JNI; Java-мост ShizukuBridge — только для Shizuku SDK.
 
 use std::collections::BTreeMap;
 
 use android_activity::AndroidApp;
+use base64::Engine;
 use jni::objects::{JObject, JString, JValue};
 use jni::sys::{jint, jobject};
 use jni::{JNIEnv, JavaVM};
@@ -12,15 +14,23 @@ const SELF_PACKAGE: &str = "local.smartboxq2.launcher";
 const ICON_SIZE: usize = 96;
 const FLAG_ACTIVITY_NEW_TASK: jint = 0x1000_0000;
 const FLAG_ACTIVITY_RESET_TASK_IF_NEEDED: jint = 0x0020_0000;
+const BRIDGE_CLASS: &str = "local/smartboxq2/launcher/ShizukuBridge";
 
 #[derive(Debug, Clone)]
 pub struct AppEntry {
     pub package: String,
     pub label: String,
     pub activity: String,
-    pub icon: Option<Vec<u8>>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ExecOutput {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Clone)]
 pub struct AndroidApi {
     app: AndroidApp,
 }
@@ -40,6 +50,17 @@ impl AndroidApi {
         unsafe { JObject::from_raw(self.app.activity_as_ptr() as jobject) }
     }
 
+    /// Каталог обмена с ПК: внешний app-specific `.../files/q2`, иначе внутренний.
+    pub fn data_root(&self) -> std::path::PathBuf {
+        let base = self
+            .app
+            .external_data_path()
+            .or_else(|| self.app.internal_data_path())
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("q2")
+    }
+
+    /// Список приложений без иконок: иконки грузятся лениво в фоне по видимым плиткам.
     pub fn list_apps(&self) -> Vec<AppEntry> {
         let vm = self.vm();
         let Ok(mut env) = vm.attach_current_thread() else {
@@ -52,10 +73,58 @@ impl AndroidApi {
             .unwrap_or_default()
     }
 
-    pub fn load_favorites(&self) -> Vec<String> {
+    pub fn load_icon(&self, package: &str, activity_class: &str) -> Option<Vec<u8>> {
+        let vm = self.vm();
+        let mut env = vm.attach_current_thread().ok()?;
+        let activity = self.activity();
+        env.with_local_frame(32, |env| -> jni::errors::Result<Option<Vec<u8>>> {
+            let package_manager = env
+                .call_method(
+                    &activity,
+                    "getPackageManager",
+                    "()Landroid/content/pm/PackageManager;",
+                    &[],
+                )?
+                .l()?;
+            let package_string = env.new_string(package)?;
+            let class_string = env.new_string(activity_class)?;
+            let component = env.new_object(
+                "android/content/ComponentName",
+                "(Ljava/lang/String;Ljava/lang/String;)V",
+                &[
+                    JValue::Object(&package_string),
+                    JValue::Object(&class_string),
+                ],
+            )?;
+            let drawable = match env
+                .call_method(
+                    &package_manager,
+                    "getActivityIcon",
+                    "(Landroid/content/ComponentName;)Landroid/graphics/drawable/Drawable;",
+                    &[JValue::Object(&component)],
+                )
+                .and_then(|value| value.l())
+            {
+                Ok(drawable) if !drawable.is_null() => drawable,
+                _ => env
+                    .call_method(
+                        &package_manager,
+                        "getApplicationIcon",
+                        "(Ljava/lang/String;)Landroid/graphics/drawable/Drawable;",
+                        &[JValue::Object(&package_string)],
+                    )?
+                    .l()?,
+            };
+            Ok(load_icon(env, &drawable, ICON_SIZE))
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub fn load_pref(&self, key: &str) -> String {
         let vm = self.vm();
         let Ok(mut env) = vm.attach_current_thread() else {
-            return Vec::new();
+            return String::new();
         };
         let activity = self.activity();
         let result = env.with_local_frame(16, |env| -> jni::errors::Result<String> {
@@ -68,7 +137,7 @@ impl AndroidApi {
                     &[JValue::Object(&name), JValue::Int(0)],
                 )?
                 .l()?;
-            let key = env.new_string("favorites")?;
+            let key = env.new_string(key)?;
             let default = env.new_string("")?;
             let value = env
                 .call_method(
@@ -85,18 +154,10 @@ impl AndroidApi {
             let text = env.get_string(&value)?;
             Ok(text.into())
         });
-        match result {
-            Ok(text) => text
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_string)
-                .collect(),
-            Err(_) => Vec::new(),
-        }
+        result.unwrap_or_default()
     }
 
-    pub fn save_favorites(&self, favorites: &[String]) {
+    pub fn save_pref(&self, key: &str, value: &str) {
         let vm = self.vm();
         let Ok(mut env) = vm.attach_current_thread() else {
             return;
@@ -120,8 +181,8 @@ impl AndroidApi {
                     &[],
                 )?
                 .l()?;
-            let key = env.new_string("favorites")?;
-            let value = env.new_string(favorites.join("\n"))?;
+            let key = env.new_string(key)?;
+            let value = env.new_string(value)?;
             env.call_method(
                 &editor,
                 "putString",
@@ -205,8 +266,66 @@ impl AndroidApi {
         self.start_action("android.settings.SETTINGS")
     }
 
+    pub fn open_wifi_settings(&self) -> bool {
+        self.start_action("android.settings.WIFI_SETTINGS")
+    }
+
+    pub fn open_app_settings(&self) -> bool {
+        self.start_action("android.settings.APPLICATION_SETTINGS")
+    }
+
+    pub fn open_display_settings(&self) -> bool {
+        self.start_action("android.settings.DISPLAY_SETTINGS")
+    }
+
     pub fn open_home_settings(&self) -> bool {
         self.start_action("android.settings.HOME_SETTINGS")
+    }
+
+    /// Открывает системную карточку приложения «О приложении».
+    pub fn open_app_details(&self, package: &str) -> bool {
+        let vm = self.vm();
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return false;
+        };
+        let activity = self.activity();
+        env.with_local_frame(24, |env| -> jni::errors::Result<()> {
+            let action = env.new_string("android.settings.APPLICATION_DETAILS_SETTINGS")?;
+            let intent = env.new_object(
+                "android/content/Intent",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&action)],
+            )?;
+            let uri_text = env.new_string(format!("package:{package}"))?;
+            let uri = env
+                .call_static_method(
+                    "android/net/Uri",
+                    "parse",
+                    "(Ljava/lang/String;)Landroid/net/Uri;",
+                    &[JValue::Object(&uri_text)],
+                )?
+                .l()?;
+            env.call_method(
+                &intent,
+                "setData",
+                "(Landroid/net/Uri;)Landroid/content/Intent;",
+                &[JValue::Object(&uri)],
+            )?;
+            env.call_method(
+                &intent,
+                "addFlags",
+                "(I)Landroid/content/Intent;",
+                &[JValue::Int(FLAG_ACTIVITY_NEW_TASK)],
+            )?;
+            env.call_method(
+                &activity,
+                "startActivity",
+                "(Landroid/content/Intent;)V",
+                &[JValue::Object(&intent)],
+            )?;
+            Ok(())
+        })
+        .is_ok()
     }
 
     /// Пытается открыть системный запрос роли HOME (Android 10+), иначе — настройки Home.
@@ -290,6 +409,84 @@ impl AndroidApi {
             Ok(())
         });
     }
+
+    /// 0 — Shizuku не запущен, 1 — нет разрешения, 2 — можно выполнять команды.
+    pub fn shizuku_status(&self) -> i32 {
+        let vm = self.vm();
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return 0;
+        };
+        let result = env.with_local_frame(8, |env| -> jni::errors::Result<jint> {
+            env.call_static_method(BRIDGE_CLASS, "status", "()I", &[])?
+                .i()
+        });
+        result.unwrap_or(0)
+    }
+
+    pub fn shizuku_request_permission(&self) -> bool {
+        let vm = self.vm();
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return false;
+        };
+        env.with_local_frame(8, |env| -> jni::errors::Result<()> {
+            env.call_static_method(BRIDGE_CLASS, "requestPermission", "()V", &[])?;
+            Ok(())
+        })
+        .is_ok()
+    }
+
+    /// Запускает argv через Shizuku без shell-строки; вывод декодируется из base64
+    /// и обрезается как в ADB-эталоне.
+    pub fn shizuku_exec(&self, args: &[&str], timeout_ms: i64) -> Result<ExecOutput, String> {
+        let vm = self.vm();
+        let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+        let raw = env
+            .with_local_frame(16, |env| -> jni::errors::Result<String> {
+                let empty = env.new_string("")?;
+                let array = env.new_object_array(
+                    args.len() as jint,
+                    "java/lang/String",
+                    JObject::from(empty),
+                )?;
+                for (index, arg) in args.iter().enumerate() {
+                    let value = env.new_string(*arg)?;
+                    env.set_object_array_element(&array, index as jint, &value)?;
+                }
+                let result = env
+                    .call_static_method(
+                        BRIDGE_CLASS,
+                        "exec",
+                        "([Ljava/lang/String;J)Ljava/lang/String;",
+                        &[JValue::Object(&array), JValue::Long(timeout_ms)],
+                    )?
+                    .l()?;
+                if result.is_null() {
+                    return Err(jni::errors::Error::NullPtr("ShizukuBridge.exec"));
+                }
+                let string = JString::from(result);
+                let value = env.get_string(&string)?;
+                Ok(String::from(value))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut lines = raw.splitn(3, '\n');
+        let code: i32 = lines
+            .next()
+            .and_then(|value| value.trim().parse().ok())
+            .ok_or_else(|| "Некорректный ответ ShizukuBridge".to_string())?;
+        let decode = |value: &str| -> String {
+            base64::engine::general_purpose::STANDARD
+                .decode(value.trim())
+                .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+                .unwrap_or_default()
+        };
+        let stdout = decode(lines.next().unwrap_or_default());
+        let stderr = decode(lines.next().unwrap_or_default());
+        Ok(ExecOutput {
+            code,
+            stdout,
+            stderr,
+        })
+    }
 }
 
 fn jstring_to_rust(env: &mut JNIEnv<'_>, object: &JObject<'_>) -> Option<String> {
@@ -339,7 +536,7 @@ fn fetch_apps(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> jni::errors::Resu
         let size = env.call_method(&list, "size", "()I", &[])?.i()?;
         for index in 0..size {
             let entry =
-                env.with_local_frame(64, |env| -> jni::errors::Result<Option<AppEntry>> {
+                env.with_local_frame(32, |env| -> jni::errors::Result<Option<AppEntry>> {
                     let resolve = env
                         .call_method(&list, "get", "(I)Ljava/lang/Object;", &[JValue::Int(index)])?
                         .l()?;
@@ -391,21 +588,10 @@ fn fetch_apps(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> jni::errors::Resu
                         })
                         .filter(|label| !label.trim().is_empty())
                         .unwrap_or_else(|| package.clone());
-                    let drawable = env
-                    .call_method(
-                        &resolve,
-                        "loadIcon",
-                        "(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;",
-                        &[JValue::Object(&package_manager)],
-                    )
-                    .ok()
-                    .and_then(|value| value.l().ok());
-                    let icon = drawable.and_then(|drawable| load_icon(env, &drawable, ICON_SIZE));
                     Ok(Some(AppEntry {
                         package,
                         label,
                         activity: class_name,
-                        icon,
                     }))
                 })?;
             if let Some(entry) = entry {
@@ -419,7 +605,8 @@ fn fetch_apps(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> jni::errors::Resu
     Ok(result)
 }
 
-fn load_icon<'a>(env: &mut JNIEnv<'a>, drawable: &JObject<'a>, size: usize) -> Option<Vec<u8>> {
+/// Рисует Drawable в ARGB_8888 Bitmap и копирует пиксели в прямой RGBA-буфер.
+fn load_icon(env: &mut JNIEnv<'_>, drawable: &JObject<'_>, size: usize) -> Option<Vec<u8>> {
     if drawable.is_null() {
         return None;
     }
@@ -460,52 +647,45 @@ fn load_icon<'a>(env: &mut JNIEnv<'a>, drawable: &JObject<'a>, size: usize) -> O
             &[JValue::Object(&bitmap)],
         )
         .ok()?;
-    env.call_method(
-        drawable,
-        "setBounds",
-        "(IIII)V",
-        &[
-            JValue::Int(0),
-            JValue::Int(0),
-            JValue::Int(size_i),
-            JValue::Int(size_i),
-        ],
-    )
-    .ok()?;
-    env.call_method(
-        drawable,
-        "draw",
-        "(Landroid/graphics/Canvas;)V",
-        &[JValue::Object(&canvas)],
-    )
-    .ok()?;
-
-    let pixel_count = i32::try_from(size.checked_mul(size)?).ok()?;
-    let pixels = env.new_int_array(pixel_count).ok()?;
-    env.call_method(
-        &bitmap,
-        "getPixels",
-        "([IIIIIII)V",
-        &[
-            JValue::Object(&pixels),
-            JValue::Int(0),
-            JValue::Int(size_i),
-            JValue::Int(0),
-            JValue::Int(0),
-            JValue::Int(size_i),
-            JValue::Int(size_i),
-        ],
-    )
-    .ok()?;
-    let mut buffer = vec![0_i32; usize::try_from(pixel_count).ok()?];
-    env.get_int_array_region(&pixels, 0, &mut buffer).ok()?;
-    let mut rgba = Vec::with_capacity(buffer.len() * 4);
-    for pixel in buffer {
-        let value = pixel as u32;
-        rgba.push(((value >> 16) & 0xff) as u8);
-        rgba.push(((value >> 8) & 0xff) as u8);
-        rgba.push((value & 0xff) as u8);
-        rgba.push(((value >> 24) & 0xff) as u8);
+    let draw_result = (|| -> jni::errors::Result<()> {
+        env.call_method(
+            drawable,
+            "setBounds",
+            "(IIII)V",
+            &[
+                JValue::Int(0),
+                JValue::Int(0),
+                JValue::Int(size_i),
+                JValue::Int(size_i),
+            ],
+        )?;
+        env.call_method(
+            drawable,
+            "draw",
+            "(Landroid/graphics/Canvas;)V",
+            &[JValue::Object(&canvas)],
+        )?;
+        Ok(())
+    })();
+    if draw_result.is_err() {
+        let _ = env.call_method(&bitmap, "recycle", "()V", &[]);
+        return None;
     }
+
+    let byte_count = size.checked_mul(size)?.checked_mul(4)?;
+    let mut rgba = vec![0_u8; byte_count];
+    let copied = (|| -> jni::errors::Result<()> {
+        // SAFETY: буфер живёт до конца вызова и не покидает эту функцию.
+        let buffer = unsafe { env.new_direct_byte_buffer(rgba.as_mut_ptr(), byte_count)? };
+        env.call_method(
+            &bitmap,
+            "copyPixelsToBuffer",
+            "(Ljava/nio/Buffer;)V",
+            &[JValue::Object(buffer.as_ref())],
+        )?;
+        Ok(())
+    })();
+    let _ = env.call_method(&bitmap, "recycle", "()V", &[]);
+    copied.ok()?;
     Some(rgba)
 }

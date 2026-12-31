@@ -1,0 +1,421 @@
+namespace smartbox_q2
+
+pub struct DataRoot {
+    pub path: str
+}
+
+pub fn resolve_data_root(explicit: Option<str>, cwd: str) -> DataRoot needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    match explicit {
+        .Some(dir) => return DataRoot { path: std.path.resolve(dir.clone()) catch { std.sys.IoError { .. } => dir.clone() } }
+        .None => {}
+    }
+    match std.sys.Env.var("SMARTBOX_Q2_DATA_ROOT") {
+        .Some(value) => {
+            if std.text.trim(value.clone()).len() > 0 {
+                let v = std.text.trim(value.clone()).clone()
+                return DataRoot { path: std.path.resolve(v.clone()) catch { std.sys.IoError { .. } => v.clone() } }
+            }
+        }
+        .None => {}
+    }
+    let exe = std.sys.Process.self_path() catch { std.sys.IoError { .. } => "".clone() }
+    if exe.len() > 0 {
+        let exe_dir = std.path.parent(exe.clone()) catch { std.NotFound { .. } => "".clone() }
+        if exe_dir.len() > 0 && exists_dir(std.path.join(exe_dir.clone(), "device-data")) {
+            return DataRoot { path: exe_dir.clone() }
+        }
+    }
+    DataRoot { path: std.path.join(cwd.clone(), "device-data") }
+}
+
+pub fn exists_dir(path: str) -> bool needs { std.sys.Fs } {
+    let meta = std.sys.Fs.stat(path.clone()) catch {
+        std.sys.IoError { .. } => return false
+    }
+    meta.kind == std.sys.FileKind.Dir
+}
+
+pub fn load_profile_file(path: str) -> Result<Profile, Err> needs { std.sys.Fs } {
+    let text = read_text(path.clone())?
+    let raw = parse_json_text(text)?
+    parse_profile(raw)
+}
+
+pub fn print_plan(plan: Plan) needs { std.sys.Stdio } {
+    let out: str = "План изменений (dry-run):\n"
+    for item in plan.items.clone() {
+        let apk = match item.apk_path.clone() {
+            .Some(p) => p.clone(),
+            .None => "".clone()
+        }
+        std.text.push(mut out, "  disable-user --user 0 ${item.name} ($apk)\n")
+    }
+    std.text.push(mut out, "Verification token: ${plan.token}\n")
+    print_out(out)
+}
+
+pub fn print_out(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text.clone())) catch {
+        std.sys.IoError { .. } => {}
+    }
+}
+
+pub fn dev_data_dir(root: DataRoot, serial: str, fingerprint: str, sub: str) -> str {
+    let key = device_key(serial.clone(), fingerprint.clone())
+    let device_dir = std.path.join(root.path.clone(), "device-data")
+    let key_dir = std.path.join(device_dir, key.clone())
+    std.path.join(key_dir, sub.clone())
+}
+
+pub fn cmd_doctor(adb: Adb) -> Result<u64, Err> needs { std.sys.Process, std.sys.Stdio } {
+    let version = adb_version(adb.exe.clone())?
+    let devices = list_devices(adb.exe.clone())?
+    let out: str = "ADB: ${adb.exe}\n$version\n"
+    if devices.len() == 0 {
+        std.text.push(mut out, "Устройства не найдены.\n")
+    } else {
+        std.text.push(mut out, "Устройства:\n")
+        for d in devices.clone() {
+            std.text.push(mut out, "  ${d.serial}\t${d.state}\t${d.model}\n")
+        }
+    }
+    print_out(out)
+    Result.Ok(0u64)
+}
+
+pub fn cmd_devices(adb: Adb) -> Result<u64, Err> needs { std.sys.Process, std.sys.Stdio } {
+    let devices = list_devices(adb.exe.clone())?
+    let out: str = ""
+    for d in devices.clone() {
+        std.text.push(mut out, "${d.serial}\t${d.state}\t${d.model}\n")
+    }
+    print_out(out)
+    Result.Ok(0u64)
+}
+
+pub fn cmd_diagnose(adb: Adb, root: DataRoot, serial: str) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    require_device(adb.exe.clone(), serial.clone())?
+    let version = adb_version(adb.exe.clone())?
+    let snapshot = collect_snapshot(adb.exe.clone(), serial.clone())?
+    let value = snapshot_json(snapshot.clone(), version)
+    let fingerprint = snapshot_fingerprint(snapshot.clone())
+    let dir = dev_data_dir(root, serial.clone(), fingerprint.clone(), "diagnostics")
+    let stamp = date_stamp()
+    let path = std.path.join(dir, "${stamp}.json")
+    write_text(path.clone(), pretty_json(value.clone()))?
+    let release = snapshot_property(snapshot.clone(), "ro.build.version.release")
+    let sdk = snapshot_property(snapshot.clone(), "ro.build.version.sdk")
+    let manufacturer = snapshot_property(snapshot.clone(), "ro.product.manufacturer")
+    let model = snapshot_property(snapshot.clone(), "ro.product.model")
+    let home = match snapshot.current_home.clone() {
+        .Some(h) => h.clone(),
+        .None => "не определён".clone()
+    }
+    let homes = if snapshot.home_packages.clone().len() == 0 { "нет".clone() } else { std.text.join(snapshot.home_packages.clone(), ", ") }
+    let out: str = "Диагностика сохранена: $path\n"
+    std.text.push(mut out, "Android: $release (API $sdk)\n")
+    std.text.push(mut out, "Устройство: $manufacturer $model\n")
+    std.text.push(mut out, "Home: $home; candidates: $homes\n")
+    print_out(out)
+    Result.Ok(0u64)
+}
+
+pub fn cmd_profile_validate(path: str) -> Result<u64, Err> needs { std.sys.Fs, std.sys.Stdio } {
+    let profile = load_profile_file(path)?
+    print_out("Профиль ${profile.id} корректен; пакетов: ${profile.packages.clone().len()}\n")
+    Result.Ok(0u64)
+}
+
+pub fn cmd_plan(adb: Adb, serial: str, profile_path: str) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    require_device(adb.exe.clone(), serial.clone())?
+    let profile = load_profile_file(profile_path)?
+    let snapshot = collect_snapshot(adb.exe.clone(), serial.clone())?
+    let plan = build_plan(profile, snapshot)?
+    print_plan(plan)
+    Result.Ok(0u64)
+}
+
+pub fn cmd_apply(adb: Adb, root: DataRoot, serial: str, profile_path: str, apply: bool, token: Option<str>) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    require_device(adb.exe.clone(), serial.clone())?
+    let profile = load_profile_file(profile_path)?
+    let snapshot = collect_snapshot(adb.exe.clone(), serial.clone())?
+    let plan = build_plan(profile.clone(), snapshot.clone())?
+    print_plan(plan.clone())
+    if !apply {
+        print_out("Изменения не выполнены: добавьте --apply после проверки плана.\n")
+        return Result.Ok(0u64)
+    }
+    let provided = match token {
+        .Some(t) => t.clone(),
+        .None => "".clone()
+    }
+    if provided != plan.token {
+        return Result.Err(policy("Неверный verification token. Выполните plan заново и передайте показанный token."))
+    }
+    let fingerprint = snapshot_fingerprint(snapshot.clone())
+    let stamp = date_stamp()
+    let backup_dir = std.path.join(dev_data_dir(root, serial.clone(), fingerprint.clone(), "backups"), stamp)
+    let manifest_path = std.path.join(backup_dir, "manifest.json")
+    let entries: Vec<BackupEntry> = []
+    for item in plan.items.clone() {
+        entries.push(BackupEntry { package: item.name.clone(), original_enabled: true, changed: false })
+    }
+    let manifest = BackupManifest {
+        created_at: stamp.clone(),
+        serial: serial.clone(),
+        fingerprint: fingerprint.clone(),
+        profile_hash: plan.profile_hash.clone(),
+        current_home: snapshot.current_home.clone(),
+        packages: entries,
+    }
+    write_manifest(manifest_path.clone(), manifest.clone())?
+    let changed: Vec<u64> = []
+    let idx: u64 = 0
+    let packages_count = plan.items.clone().len()
+    while idx < packages_count {
+        let name = plan.items.get(idx) ?? PlanItem { name: "", apk_path: Option.None }
+        let name = name.name.clone()
+        let res = shell(adb.exe.clone(), serial.clone(), ["pm", "disable-user", "--user", "0", name.clone()], true)
+        match res {
+            .Ok(_) => {}
+            .Err(err) => {
+                let detail = rollback(adb.exe.clone(), serial.clone(), mut manifest.clone(), changed.clone(), manifest_path.clone())
+                return Result.Err(policy("${err.message} $detail\n"))
+            }
+        }
+        match update_entry(manifest.clone(), idx, true) {
+            .Some(updated) => { manifest = updated }
+            .None => {}
+        }
+        write_manifest(manifest_path.clone(), manifest.clone())?
+        changed.push(idx)
+        let refreshed = collect_snapshot(adb.exe.clone(), serial.clone())?
+        let health_err = health_after_disable(refreshed.clone(), snapshot.clone(), name.clone())
+        match health_err {
+            .Some(message) => {
+                let detail = rollback(adb.exe.clone(), serial.clone(), mut manifest.clone(), changed.clone(), manifest_path.clone())
+                return Result.Err(policy("$message $detail"))
+            }
+            .None => {}
+        }
+        idx = idx + 1
+    }
+    print_out("Изменения завершены. Бэкап для восстановления: $backup_dir\n")
+    Result.Ok(0u64)
+}
+
+priv fn update_entry(manifest: BackupManifest, index: u64, changed: bool) -> Option<BackupManifest> {
+    let entries = manifest.packages.clone()
+    if index >= entries.len() {
+        return Option.None
+    }
+    let entry = entries.get(index) ?? BackupEntry { package: "", original_enabled: true, changed: false }
+    entry.changed = changed
+    let rebuilt: Vec<BackupEntry> = []
+    let i: u64 = 0
+    while i < entries.len() {
+        if i == index {
+            rebuilt.push(entry.clone())
+        } else {
+            rebuilt.push((entries.get(i) ?? BackupEntry { package: "", original_enabled: true, changed: false }).clone())
+        }
+        i = i + 1
+    }
+    Option.Some(BackupManifest {
+        created_at: manifest.created_at.clone(),
+        serial: manifest.serial.clone(),
+        fingerprint: manifest.fingerprint.clone(),
+        profile_hash: manifest.profile_hash.clone(),
+        current_home: manifest.current_home.clone(),
+        packages: rebuilt,
+    })
+}
+
+pub fn health_after_disable(refreshed: DeviceSnapshot, before: DeviceSnapshot, name: str) -> Option<str> {
+    let state = find_state(refreshed.clone(), name.clone())
+    let enabled_after = match state {
+        .Some(st) => st.enabled,
+        .None => true
+    }
+    if enabled_after || refreshed.current_home != before.current_home || refreshed.home_packages.len() == 0 {
+        return Option.Some("После изменения $name health check не пройден; дальнейшие изменения остановлены")
+    }
+    Option.None
+}
+
+priv fn find_state(snapshot: DeviceSnapshot, name: str) -> Option<PackageState> {
+    for entry in snapshot.packages.clone() {
+        if entry.0 == name {
+            return Option.Some(entry.1.clone())
+        }
+    }
+    Option.None
+}
+
+priv fn same_str(a: str, b: str) -> bool {
+    let n = a.len()
+    if n != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        if a.byte(i) != b.byte(i) {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+pub fn cmd_restore(adb: Adb, serial: str, backup_dir: str, apply: bool, token: Option<str>) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let manifest_path = std.path.join(backup_dir.clone(), "manifest.json")
+    let text = read_text(manifest_path.clone())?
+    let raw = parse_json_text(text)?
+    let manifest = manifest_parse(raw)?
+    let changed: Vec<u64> = []
+    let i: u64 = 0
+    while i < manifest.packages.clone().len() {
+        let entry = manifest.packages.get(i) ?? BackupEntry { package: "", original_enabled: true, changed: false }
+        if entry.changed {
+            changed.push(i)
+        }
+        i = i + 1
+    }
+    if changed.len() == 0 {
+        print_out("В бэкапе нет успешно изменённых пакетов.\n")
+        return Result.Ok(0u64)
+    }
+    let names: Vec<str> = []
+    for idx in changed.clone() {
+        let entry = manifest.packages.get(idx) ?? BackupEntry { package: "", original_enabled: true, changed: false }
+        names.push(entry.package.clone())
+    }
+    let token_expected = verification_token(manifest.serial.clone(), manifest.profile_hash.clone(), changed.len())
+    print_out("Будут восстановлены: ${std.text.join(names.clone(), ", ")}\nVerification token: $token_expected\n")
+    if !apply {
+        print_out("Восстановление не выполнено: добавьте --apply после проверки списка.\n")
+        return Result.Ok(0u64)
+    }
+    let provided = match token {
+        .Some(t) => t.clone(),
+        .None => "".clone()
+    }
+    if provided != token_expected {
+        return Result.Err(policy("Неверный verification token для восстановления"))
+    }
+    require_device(adb.exe.clone(), serial.clone())?
+    let snapshot = collect_snapshot(adb.exe.clone(), serial.clone())?
+    if manifest.serial != serial || !same_str(manifest.fingerprint.clone(), snapshot_fingerprint(snapshot.clone())) {
+        return Result.Err(policy("Бэкап принадлежит другому устройству или прошивке; восстановление заблокировано"))
+    }
+    let restored: Vec<str> = []
+    for idx in changed.clone() {
+        let entry = manifest.packages.get(idx) ?? BackupEntry { package: "", original_enabled: true, changed: false }
+        let name = entry.package.clone()
+        let res = shell(adb.exe.clone(), serial.clone(), ["pm", "enable", "--user", "0", name.clone()], true)
+        match res {
+            .Ok(_) => {}
+            .Err(err) => {
+                let suffix = restore_error_detail(restored.clone(), manifest.clone(), changed.clone(), idx)
+                return Result.Err(policy("${err.message} $suffix"))
+            }
+        }
+        let refreshed = collect_snapshot(adb.exe.clone(), serial.clone())?
+        let healthy = match find_state(refreshed.clone(), name.clone()) {
+            .Some(st) => !st.disabled && st.enabled,
+            .None => false
+        }
+        if !healthy {
+            let suffix = restore_error_detail(restored.clone(), manifest.clone(), changed.clone(), idx)
+            return Result.Err(policy("После восстановления $name health check не пройден $suffix"))
+        }
+        match update_entry(manifest.clone(), idx, false) {
+            .Some(updated) => { manifest = updated }
+            .None => {}
+        }
+        write_manifest(manifest_path.clone(), manifest.clone())?
+        restored.push(name.clone())
+    }
+    print_out("Восстановление завершено и подтверждено.\n")
+    Result.Ok(0u64)
+}
+
+priv fn restore_error_detail(restored: Vec<str>, manifest: BackupManifest, changed: Vec<u64>, failed_index: u64) -> str {
+    let remaining: Vec<str> = []
+    for idx in changed.clone() {
+        if idx >= failed_index {
+            let entry = manifest.packages.get(idx) ?? BackupEntry { package: "", original_enabled: true, changed: false }
+            remaining.push(entry.package.clone())
+        }
+    }
+    let detail = if restored.len() == 0 {
+        "Подтверждённо восстановленных пакетов нет.".clone()
+    } else {
+        "Подтверждённо восстановлены: ${std.text.join(restored.clone(), ", ")}.".clone()
+    }
+    "$detail Повторите restore с этим бэкапом; будут обработаны только оставшиеся: ${std.text.join(remaining, ", ")}"
+}
+
+pub fn cmd_install_launcher(adb: Adb, serial: str, apk: str, apply: bool) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let path = std.path.resolve(apk.clone()) catch { std.sys.IoError { .. } => apk.clone() }
+    let valid = is_apk_file(path.clone())
+    if !valid {
+        return Result.Err(data("--apk должен указывать на существующий APK"))
+    }
+    require_device(adb.exe.clone(), serial.clone())?
+    if !apply {
+        print_out("Будет установлен: $path. Добавьте --apply для выполнения.\n")
+        return Result.Ok(0u64)
+    }
+    let stdout = install_apk(adb.exe.clone(), serial.clone(), path.clone())?
+    print_out("$stdout\n")
+    Result.Ok(0u64)
+}
+
+priv fn is_apk_file(path: str) -> bool needs { std.sys.Fs } {
+    if !is_file(path.clone()) {
+        return false
+    }
+    let n = path.len()
+    if n < 4u64 {
+        return false
+    }
+    let tail = path[n - 4..n].clone()
+    std.text.ascii_lower_str(tail) == ".apk"
+}
+
+pub fn cmd_open_home_selector(adb: Adb, serial: str) -> Result<u64, Err> needs { std.sys.Process, std.sys.Stdio } {
+    require_device(adb.exe.clone(), serial.clone())?
+    let out = shell(adb.exe.clone(), serial.clone(), ["am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"], true)?
+    print_out("${out.stdout}\n")
+    Result.Ok(0u64)
+}
+
+priv fn rollback(adb_exe: str, serial: str, mut manifest: BackupManifest, changed: Vec<u64>, manifest_path: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let failures: Vec<str> = []
+    let i = changed.len()
+    while i > 0 {
+        i = i - 1
+        let index = changed.get(i) ?? 0u64
+        let name = (manifest.packages.get(index) ?? BackupEntry { package: "", original_enabled: true, changed: false }).package.clone()
+        let out = run_adb(adb_exe.clone(), ["-s", serial.clone(), "shell", "pm", "enable", "--user", "0", name.clone()])
+        if out.code == 0 {
+            match update_entry(manifest.clone(), index, false) {
+                .Some(updated) => {
+                    manifest = updated
+                    match write_manifest(manifest_path.clone(), manifest.clone()) {
+                        .Ok(_) => {}
+                        .Err(_) => {}
+                    }
+                }
+                .None => {}
+            }
+        } else {
+            failures.push(name.clone())
+        }
+    }
+    if failures.len() == 0 {
+        return "Автоматический откат успешно восстановил уже изменённые пакеты.".clone()
+    }
+    "Не удалось автоматически восстановить: ${std.text.join(failures, ", ")}. Используйте restore с созданным бэкапом.".clone()
+}

@@ -10,3 +10,4 @@
 *.idsig
 .DS_Store
 Thumbs.db
+/launcher/android/app/src/main/jniLibs/

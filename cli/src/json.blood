@@ -1,0 +1,113 @@
+﻿namespace smartbox_q2
+
+pub fn canonical_json(value: std.json.Value) -> str {
+    let out: str = ""
+    push_canonical(value, mut out)
+    out
+}
+
+priv fn push_canonical(value: std.json.Value, mut out: str) {
+    match value {
+        .Null => std.text.push(mut out, "null")
+        .Bool { value: b } => {
+            if b {
+                std.text.push(mut out, "true")
+            } else {
+                std.text.push(mut out, "false")
+            }
+        }
+        .Number { value: n } => std.text.push(mut out, n.text.clone())
+        .Str { value: s } => push_json_string(s, mut out)
+        .List { items } => {
+            std.text.push(mut out, "[")
+            let first: bool = true
+            for item in std.buf.view_of(items) {
+                if first {
+                    first = false
+                } else {
+                    std.text.push(mut out, ",")
+                }
+                push_canonical(item.clone(), mut out)
+            }
+            std.text.push(mut out, "]")
+        }
+        .Object { keys, values } => {
+            let n = keys.len()
+            let order: Vec<u64> = []
+            let i: u64 = 0
+            while i < n {
+                order.push(i)
+                i = i + 1
+            }
+            order.sort_by { a, b => std.text.cmp(keys.get(a).clone(), keys.get(b).clone()) }
+            std.text.push(mut out, "{")
+            let first: bool = true
+            for idx in order {
+                if first {
+                    first = false
+                } else {
+                    std.text.push(mut out, ",")
+                }
+                push_json_string(keys.get(idx).clone(), mut out)
+                std.text.push(mut out, ":")
+                push_canonical(values.get(idx).clone(), mut out)
+            }
+            std.text.push(mut out, "}")
+        }
+    }
+}
+
+priv fn push_json_string(s: str, mut out: str) {
+    std.text.push(mut out, "\"")
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == 34u8 {
+            std.text.push(mut out, "\\\"")
+        } else if b == 92u8 {
+            std.text.push(mut out, "\\\\")
+        } else if b == 8u8 {
+            std.text.push(mut out, "\\b")
+        } else if b == 12u8 {
+            std.text.push(mut out, "\\f")
+        } else if b == 10u8 {
+            std.text.push(mut out, "\\n")
+        } else if b == 13u8 {
+            std.text.push(mut out, "\\r")
+        } else if b == 9u8 {
+            std.text.push(mut out, "\\t")
+        } else if b < 32u8 {
+            std.text.push(mut out, "\\u00")
+            push_hex_byte(b, mut out)
+        } else if b < 128u8 {
+            std.text.push_byte(mut out, b)
+        } else {
+            let decoded = std.text.decode_char(s.clone(), i)
+            let step = decoded.len
+            if step == 0u64 {
+                i = n
+            } else {
+                std.text.push(mut out, s[i..i + step])
+                i = i + step - 1u64
+            }
+        }
+        i = i + 1
+    }
+    std.text.push(mut out, "\"")
+}
+
+priv fn push_hex_byte(b: u8, mut out: str) {
+    let digits = "0123456789abcdef"
+    let hi = (b / 16u8).to_u64()
+    let lo = (b % 16u8).to_u64()
+    std.text.push(mut out, digits[hi..hi + 1])
+    std.text.push(mut out, digits[lo..lo + 1])
+}
+
+pub fn parse_json_text(text: str) -> Result<std.json.Value, Err> {
+    let value = std.json.Value.parse(text) catch {
+        std.json.Bad { .. } => return Result.Err(data("Некорректный JSON"))
+    }
+    Result.Ok(value)
+}

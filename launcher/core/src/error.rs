@@ -15,15 +15,24 @@ pub struct Q2Error {
 
 impl Q2Error {
     pub fn data(message: impl Into<String>) -> Self {
-        Self { kind: ErrorKind::Data, message: message.into() }
+        Self {
+            kind: ErrorKind::Data,
+            message: message.into(),
+        }
     }
 
     pub fn policy(message: impl Into<String>) -> Self {
-        Self { kind: ErrorKind::Policy, message: message.into() }
+        Self {
+            kind: ErrorKind::Policy,
+            message: message.into(),
+        }
     }
 
     pub fn adb(message: impl Into<String>) -> Self {
-        Self { kind: ErrorKind::Adb, message: message.into() }
+        Self {
+            kind: ErrorKind::Adb,
+            message: message.into(),
+        }
     }
 }
 

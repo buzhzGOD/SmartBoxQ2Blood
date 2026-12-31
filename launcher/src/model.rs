@@ -1,4 +1,5 @@
 //! Чистая логика лаунчера без Android/JNI: её можно тестировать на хосте.
+#![allow(dead_code)]
 
 use std::collections::BTreeSet;
 
@@ -62,7 +63,11 @@ pub fn clamp_index(index: usize, len: usize) -> usize {
 }
 
 /// Какие пакеты из ряда нужно запросить для загрузки иконок: выбранный и соседи.
-pub fn icon_request_window(len: usize, selected: usize, radius: usize) -> std::ops::RangeInclusive<usize> {
+pub fn icon_request_window(
+    len: usize,
+    selected: usize,
+    radius: usize,
+) -> std::ops::RangeInclusive<usize> {
     if len == 0 {
         return 1..=0;
     }
@@ -127,7 +132,10 @@ mod tests {
             push_recent(&mut recents, package, 2);
         }
         assert_eq!(recents, vec!["a", "c"]);
-        assert_eq!(parse_recents("x\na\nx\nb\nc", &set(&["a", "b", "c"])), vec!["a", "b", "c"]);
+        assert_eq!(
+            parse_recents("x\na\nx\nb\nc", &set(&["a", "b", "c"])),
+            vec!["a", "b", "c"]
+        );
     }
 
     #[test]

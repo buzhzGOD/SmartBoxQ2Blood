@@ -1,0 +1,183 @@
+﻿namespace smartbox_q2
+
+pub struct Adb {
+    pub exe: str
+}
+
+pub struct DeviceInfo {
+    pub serial: str
+    pub state: str
+    pub model: str
+}
+
+pub struct Output0 {
+    pub code: i64
+    pub stdout: str
+    pub stderr: str
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let meta = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { .. } => return false
+    }
+    meta.len > 0u64
+}
+
+pub fn resolve_adb(explicit: Option<str>) -> Result<Adb, Err> needs { std.sys.Fs, std.sys.Env } {
+    match explicit {
+        .Some(path) => {
+            if is_file(path.clone()) {
+                return Result.Ok(Adb { exe: path.clone() })
+            }
+            return Result.Err(adb("Указанный --adb-path не существует или не является файлом: $path"))
+        }
+        .None => {}
+    }
+    let path_var = match std.sys.Env.var("PATH") {
+        .Some(v) => v.clone(),
+        .None => ""
+    }
+    let sep = if path_var.contains(";") { ";" } else { ":" }
+    for dir in std.text.split(path_var.clone(), sep) {
+        let base = std.text.trim(dir.clone()).clone()
+        if base == "" {
+            continue
+        }
+        let direct = std.path.join(base.clone(), "adb")
+        if is_file(direct.clone()) {
+            return Result.Ok(Adb { exe: direct.clone() })
+        }
+        let win = std.path.join(base.clone(), "adb.exe")
+        if is_file(win.clone()) {
+            return Result.Ok(Adb { exe: win.clone() })
+        }
+    }
+    match std.sys.which("adb", std.sys.WhichMode.AllowScripts) {
+        .Some(found) => {
+            if is_file(found.clone()) {
+                return Result.Ok(Adb { exe: found.clone() })
+            }
+        }
+        .None => {}
+    }
+    Result.Err(adb("adb не найден. Установите Android SDK Platform Tools и добавьте adb в PATH, либо передайте --adb-path."))
+}
+
+pub fn run_adb(adb_exe: str, args: Vec<str>) -> Output0 needs { std.sys.Process } {
+    let cmd = std.sys.command(adb_exe.clone())
+    for a in args.clone() {
+        std.sys.arg(mut cmd, a.clone())
+    }
+    std.sys.timeout(mut cmd, 20000000000u64)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => { let kmsg = std.sys.IoKind.message(kind); return Output0 { code: -1, stdout: "", stderr: "spawnfail:$kmsg" } } }
+    if out.timed_out {
+        let joined = std.text.join(args.clone(), " ")
+        return Output0 { code: -1, stdout: "", stderr: "timeout:$joined" }
+    }
+    let stdout = std.text.trim(out.stdout.clone()).clone()
+    let stderr = std.text.trim(out.stderr.clone()).clone()
+    let code: i64 = match out.status {
+        .Code { code: c } => c.to_i64(),
+        .Signal { number: n } => n.to_i64() * -1,
+        .Unknown => -1
+    }
+    Output0 { code: code, stdout: stdout, stderr: stderr }
+}
+
+fn failure_detail(out: Output0) -> str {
+    if out.stderr != "" {
+        return out.stderr.clone()
+    }
+    if out.stdout != "" {
+        return out.stdout.clone()
+    }
+    "без дополнительного вывода"
+}
+
+fn checked(adb_exe: str, args: Vec<str>) -> Result<Output0, Err> needs { std.sys.Process } {
+    let out = run_adb(adb_exe.clone(), args.clone())
+    if out.stderr == "spawnfail" {
+        return Result.Err(adb("Не удалось запустить $adb_exe"))
+    }
+    if out.stderr.starts_with("timeout:") {
+        return Result.Err(adb("ADB-команда превысила лимит 20 с: ${out.stderr[8..out.stderr.len()].clone()}"))
+    }
+    if out.code != 0 {
+        let detail = failure_detail(out.clone())
+        return Result.Err(adb("ADB-команда завершилась с кодом ${out.code}: $detail"))
+    }
+    Result.Ok(out)
+}
+
+pub fn adb_version(adb_exe: str) -> Result<str, Err> needs { std.sys.Process } {
+    let out = checked(adb_exe, ["version"])?
+    Result.Ok(out.stdout.clone())
+}
+
+pub fn list_devices(adb_exe: str) -> Result<Vec<DeviceInfo>, Err> needs { std.sys.Process } {
+    let out = checked(adb_exe, ["devices", "-l"])?
+    let lines = std.text.lines(out.stdout.clone())
+    let devices: Vec<DeviceInfo> = []
+    let first: bool = true
+    for line in lines.clone() {
+        if first {
+            first = false
+            continue
+        }
+        let cols = std.text.split_whitespace(line.clone())
+        if cols.len() < 2 {
+            continue
+        }
+        let serial = cols.get(0) ?? ""
+        let state = cols.get(1) ?? ""
+        let model: str = "unknown"
+        let i: u64 = 2
+        while i < cols.len() {
+            let col = cols.get(i) ?? ""
+            if col.starts_with("model:") {
+                let pair = col.split_once(":") catch {
+                    std.NotFound { .. } => { continue }
+                }
+                model = pair.after.clone()
+            }
+            i = i + 1
+        }
+        devices.push(DeviceInfo { serial: serial.clone(), state: state.clone(), model: model.clone() })
+    }
+    Result.Ok(devices)
+}
+
+pub fn require_device(adb_exe: str, serial: str) -> Result<DeviceInfo, Err> needs { std.sys.Process } {
+    let devices = list_devices(adb_exe)?
+    for device in devices.clone() {
+        if device.serial == serial {
+            if device.state == "device" {
+                return Result.Ok(device.clone())
+            }
+            return Result.Err(adb("Устройство '$serial' имеет состояние '${device.state}'; подтвердите RSA-ключ и восстановите подключение перед изменениями."))
+        }
+    }
+    Result.Err(adb("Устройство '$serial' не найдено. Используйте команду devices."))
+}
+
+pub fn shell(adb_exe: str, serial: str, args: Vec<str>, check: bool) -> Result<Output0, Err> needs { std.sys.Process } {
+    let full = std.text.join(args.clone(), " ")
+    let all: Vec<str> = ["-s", serial.clone(), "shell", full.clone()]
+    let out = run_adb(adb_exe.clone(), all.clone())
+    if out.stderr == "spawnfail" {
+        return Result.Err(adb("Не удалось запустить $adb_exe"))
+    }
+    if out.stderr.starts_with("timeout:") {
+        return Result.Err(adb("ADB-команда превысила лимит 20 с: ${out.stderr[8..out.stderr.len()].clone()}"))
+    }
+    if check && out.code != 0 {
+        let detail = failure_detail(out.clone())
+        return Result.Err(adb("ADB-команда завершилась с кодом ${out.code}: $detail"))
+    }
+    Result.Ok(out)
+}
+
+pub fn install_apk(adb_exe: str, serial: str, apk: str) -> Result<str, Err> needs { std.sys.Process } {
+    let out = checked(adb_exe, ["-s", serial.clone(), "install", "-r", apk.clone()])?
+    Result.Ok(out.stdout.clone())
+}

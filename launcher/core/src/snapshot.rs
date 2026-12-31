@@ -20,7 +20,11 @@ pub fn package_from_component(text: &str) -> Option<String> {
 }
 
 fn property_value(shell: &dyn Shell, name: &str) -> Result<String> {
-    Ok(shell.shell(&["getprop", name], true)?.stdout.trim().to_string())
+    Ok(shell
+        .shell(&["getprop", name], true)?
+        .stdout
+        .trim()
+        .to_string())
 }
 
 fn package_paths(shell: &dyn Shell) -> Result<BTreeMap<String, String>> {
@@ -106,7 +110,10 @@ pub fn collect_snapshot(shell: &dyn Shell, serial: &str) -> Result<DeviceSnapsho
     let disabled = package_set(shell, "-d")?;
     let enabled = package_set(shell, "-e")?;
     let active_ime_output = shell
-        .shell(&["settings", "get", "secure", "default_input_method"], false)?
+        .shell(
+            &["settings", "get", "secure", "default_input_method"],
+            false,
+        )?
         .stdout;
     let active_ime = package_from_component(&active_ime_output);
     let handlers = home_handlers(shell)?;
@@ -195,9 +202,9 @@ pub fn package_rows(snapshot: &DeviceSnapshot) -> Vec<PackageRow> {
         .iter()
         .map(|(name, state)| {
             let reason = fact_for(snapshot, name).and_then(|fact| {
-                protection_reason(&fact).map(str::to_string).or_else(|| {
-                    (!fact.enabled).then(|| "пакет уже отключён".to_string())
-                })
+                protection_reason(&fact)
+                    .map(str::to_string)
+                    .or_else(|| (!fact.enabled).then(|| "пакет уже отключён".to_string()))
             });
             PackageRow {
                 name: name.clone(),
@@ -208,6 +215,11 @@ pub fn package_rows(snapshot: &DeviceSnapshot) -> Vec<PackageRow> {
             }
         })
         .collect();
-    rows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
+    rows.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
     rows
 }

@@ -1,0 +1,24 @@
+namespace smartbox_q2
+
+priv enum Kind {
+    Data
+    Policy
+    Adb
+}
+
+priv struct Err {
+    kind: Kind
+    message: str
+}
+
+priv fn data(message: str) -> Err {
+    Err { kind: Kind.Data, message: message.clone() }
+}
+
+priv fn policy(message: str) -> Err {
+    Err { kind: Kind.Policy, message: message.clone() }
+}
+
+priv fn adb(message: str) -> Err {
+    Err { kind: Kind.Adb, message: message.clone() }
+}

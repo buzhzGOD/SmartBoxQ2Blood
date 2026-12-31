@@ -56,8 +56,10 @@ public final class ShizukuBridge {
             }
             ByteArrayOutputStream stdout = new ByteArrayOutputStream();
             ByteArrayOutputStream stderr = new ByteArrayOutputStream();
-            Thread outReader = new Thread(() -> drain(process.getInputStream(), stdout), "q2-stdout");
-            Thread errReader = new Thread(() -> drain(process.getErrorStream(), stderr), "q2-stderr");
+            ParcelFileDescriptor outFd = process.getInputStream();
+            ParcelFileDescriptor errFd = process.getErrorStream();
+            Thread outReader = new Thread(() -> drain(outFd, stdout), "q2-stdout");
+            Thread errReader = new Thread(() -> drain(errFd, stderr), "q2-stderr");
             outReader.setDaemon(true);
             errReader.setDaemon(true);
             outReader.start();

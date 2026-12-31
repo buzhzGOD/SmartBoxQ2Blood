@@ -1,0 +1,6 @@
+Package {
+    name: "smartbox_q2"
+    version: "0.2.0"
+    entry: "smartbox_q2.main"
+    ffi: Ffi {}
+}

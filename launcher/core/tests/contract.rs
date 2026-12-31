@@ -18,8 +18,7 @@ const SERIAL: &str = "Q2GOLDEN0001";
 const FINGERPRINT: &str = "SmartBox/q2/q2:10/Q2.2026/1:user/release-keys";
 
 fn golden() -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../shared/golden/contract.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shared/golden/contract.json");
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
@@ -35,10 +34,8 @@ impl TempData {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "q2-core-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("q2-core-{tag}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -72,7 +69,11 @@ impl FakeState {
         let mut packages = BTreeMap::new();
         packages.insert(
             "com.example.ads".to_string(),
-            ("/data/app/com.example.ads/base.apk".to_string(), true, false),
+            (
+                "/data/app/com.example.ads/base.apk".to_string(),
+                true,
+                false,
+            ),
         );
         packages.insert(
             "com.example.store".to_string(),
@@ -84,7 +85,11 @@ impl FakeState {
         );
         packages.insert(
             "com.android.settings".to_string(),
-            ("/system/priv-app/Settings/Settings.apk".to_string(), true, false),
+            (
+                "/system/priv-app/Settings/Settings.apk".to_string(),
+                true,
+                false,
+            ),
         );
         packages.insert(
             "com.smartbox.home".to_string(),
@@ -123,7 +128,9 @@ impl FakeShell {
 impl Shell for FakeShell {
     fn shell(&self, args: &[&str], check: bool) -> Result<CommandResult> {
         let mut state = self.state.borrow_mut();
-        state.commands.push(args.iter().map(|s| s.to_string()).collect());
+        state
+            .commands
+            .push(args.iter().map(|s| s.to_string()).collect());
         let text = args.join(" ");
         let (returncode, stdout): (i32, String) = match args {
             ["getprop", name] => {
@@ -168,9 +175,13 @@ impl Shell for FakeShell {
             ["settings", "get", "secure", "default_input_method"] => {
                 (0, format!("{}\n", state.active_ime))
             }
-            ["cmd", "package", "resolve-activity", ..] => {
-                (0, format!("priority=0 preferredOrder=0\n{}/.Home\n", state.current_home))
-            }
+            ["cmd", "package", "resolve-activity", ..] => (
+                0,
+                format!(
+                    "priority=0 preferredOrder=0\n{}/.Home\n",
+                    state.current_home
+                ),
+            ),
             ["cmd", "package", "query-activities", ..] => {
                 let mut output = String::from("priority=0\n");
                 for handler in &state.handlers {
@@ -233,8 +244,14 @@ fn plan(shell: &FakeShell) -> smartbox_q2_core::model::Plan {
 fn golden_vectors_match_independent_node_oracle() {
     let golden = golden();
     let input: Value = golden["canonical"]["input"].clone();
-    assert_eq!(canonical_json(&input), golden["canonical"]["json"].as_str().unwrap());
-    assert_eq!(digest(&input), golden["canonical"]["sha256"].as_str().unwrap());
+    assert_eq!(
+        canonical_json(&input),
+        golden["canonical"]["json"].as_str().unwrap()
+    );
+    assert_eq!(
+        digest(&input),
+        golden["canonical"]["sha256"].as_str().unwrap()
+    );
     assert_eq!(
         device_key(SERIAL, FINGERPRINT),
         golden["deviceKey"]["value"].as_str().unwrap()
@@ -370,7 +387,10 @@ fn apply_wrong_token_changes_nothing_and_creates_no_backup() {
     let shell = FakeShell::device();
     let p = plan(&shell);
     let mut events = Vec::new();
-    let error = apply_plan(&shell, &p, data.path(), Some("BADTOKEN"), &mut |e| events.push(e)).unwrap_err();
+    let error = apply_plan(&shell, &p, data.path(), Some("BADTOKEN"), &mut |e| {
+        events.push(e)
+    })
+    .unwrap_err();
     assert!(error.message.contains("token"));
     assert_eq!(shell.state.borrow().mutating_shell_calls, 0);
     assert!(list_backups(data.path()).is_empty());
@@ -383,7 +403,10 @@ fn apply_success_writes_manifest_after_each_package_and_is_restorable() {
     let shell = FakeShell::device();
     let p = plan(&shell);
     let mut events = Vec::new();
-    let backup = apply_plan(&shell, &p, data.path(), Some(&p.token), &mut |e| events.push(e)).unwrap();
+    let backup = apply_plan(&shell, &p, data.path(), Some(&p.token), &mut |e| {
+        events.push(e)
+    })
+    .unwrap();
     assert!(events.contains(&ApplyEvent::Completed {
         backup_dir: backup.display().to_string()
     }));
@@ -391,9 +414,18 @@ fn apply_success_writes_manifest_after_each_package_and_is_restorable() {
     assert_eq!(manifest.kind, "smartbox-q2-backup");
     assert_eq!(manifest.serial, SERIAL);
     assert_eq!(manifest.fingerprint, FINGERPRINT);
-    assert_eq!(manifest.profile_hash, golden()["profile"]["hash"].as_str().unwrap());
-    assert_eq!(manifest.current_home_package.as_deref(), Some("com.smartbox.home"));
-    assert!(manifest.packages.iter().all(|e| e.original_enabled && e.changed));
+    assert_eq!(
+        manifest.profile_hash,
+        golden()["profile"]["hash"].as_str().unwrap()
+    );
+    assert_eq!(
+        manifest.current_home_package.as_deref(),
+        Some("com.smartbox.home")
+    );
+    assert!(manifest
+        .packages
+        .iter()
+        .all(|e| e.original_enabled && e.changed));
     let state = shell.state.borrow();
     assert!(!state.packages["com.example.ads"].1 && state.packages["com.example.ads"].2);
     assert!(!state.packages["com.example.store"].1 && state.packages["com.example.store"].2);
@@ -414,7 +446,10 @@ fn apply_rolls_back_changed_packages_on_failure() {
     assert!(error.message.contains("откат"));
     {
         let state = shell.state.borrow();
-        assert!(state.packages["com.example.ads"].1, "первый пакет возвращён");
+        assert!(
+            state.packages["com.example.ads"].1,
+            "первый пакет возвращён"
+        );
         assert!(!state.packages["com.example.ads"].2);
     }
     let backup = &list_backups(data.path())[0];
@@ -455,7 +490,10 @@ fn apply_rollback_failure_keeps_changed_flag_and_reports_package() {
     assert!(error.message.contains("com.example.ads"));
     let backup = &list_backups(data.path())[0];
     let manifest = load_backup_manifest(&backup.path.join("manifest.json")).unwrap();
-    assert!(manifest.packages[0].changed, "неоткаченный пакет остаётся changed");
+    assert!(
+        manifest.packages[0].changed,
+        "неоткаченный пакет остаётся changed"
+    );
     assert!(!manifest.packages[1].changed);
     let preview = preview_restore(SERIAL, &backup.path).unwrap().unwrap();
     assert_eq!(preview.changed_entries, vec![0]);
@@ -483,7 +521,10 @@ fn restore_partial_then_retry_continues_from_remaining() {
     {
         let state = shell.state.borrow();
         assert!(state.packages["com.example.ads"].1);
-        assert!(state.packages["com.example.store"].2, "второй остался отключён");
+        assert!(
+            state.packages["com.example.store"].2,
+            "второй остался отключён"
+        );
     }
     let manifest = load_backup_manifest(&backup.join("manifest.json")).unwrap();
     assert!(!manifest.packages[0].changed);
@@ -523,12 +564,8 @@ fn restore_rejects_foreign_fingerprint() {
 fn generated_profile_is_valid_and_bound_to_device() {
     let shell = FakeShell::device();
     let snap = snapshot(&shell);
-    let raw = build_user_profile(
-        &snap,
-        &["com.example.ads".to_string()],
-        Some("ui-profile"),
-    )
-    .unwrap();
+    let raw =
+        build_user_profile(&snap, &["com.example.ads".to_string()], Some("ui-profile")).unwrap();
     let profile = smartbox_q2_core::profile::parse_profile(raw).unwrap();
     validate_constraints(&profile, &snap).unwrap();
     assert_eq!(profile.packages[0].package, "com.example.ads");
