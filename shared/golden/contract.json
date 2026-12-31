@@ -1,0 +1,22 @@
+{
+  "canonical": {
+    "input": {
+      "b": "тест",
+      "a": 1
+    },
+    "json": "{\"a\":1,\"b\":\"тест\"}",
+    "sha256": "7455f6733f88b6e429c7139d381d01e747675f301db77b35b7eb520257e45202"
+  },
+  "deviceKey": {
+    "serial": "Q2GOLDEN0001",
+    "fingerprint": "SmartBox/q2/q2:10/Q2.2026/1:user/release-keys",
+    "value": "5549cf81e5cbf70f"
+  },
+  "profile": {
+    "canonical": "{\"name\":\"Эталонный профиль\",\"operation\":\"disable-user\",\"packages\":[{\"package\":\"com.example.ads\",\"rationale\":\"Рекламный модуль\",\"riskLevel\":\"low\"},{\"package\":\"com.example.store\",\"rationale\":\"Магазин приложений\",\"riskLevel\":\"medium\"}],\"profileId\":\"golden-q2-profile\",\"schemaVersion\":1,\"targetConstraints\":{\"apiLevel\":29,\"fingerprint\":\"SmartBox/q2/q2:10/Q2.2026/1:user/release-keys\",\"manufacturer\":\"SmartBox\",\"model\":\"Q2\"},\"userId\":0}",
+    "hash": "e4d93bccc97bc77832790798c57eda4aa8926e21d19d72674b882ea4c676e59d",
+    "applyTokenCount2": "30FE972F01FD",
+    "restoreTokenCount1": "7BAE0C75AAA0"
+  }
+}
+

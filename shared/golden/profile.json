@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "profileId": "golden-q2-profile",
+  "name": "Эталонный профиль",
+  "targetConstraints": {
+    "fingerprint": "SmartBox/q2/q2:10/Q2.2026/1:user/release-keys",
+    "apiLevel": 29,
+    "manufacturer": "SmartBox",
+    "model": "Q2"
+  },
+  "operation": "disable-user",
+  "userId": 0,
+  "packages": [
+    {
+      "package": "com.example.ads",
+      "rationale": "Рекламный модуль",
+      "riskLevel": "low"
+    },
+    {
+      "package": "com.example.store",
+      "rationale": "Магазин приложений",
+      "riskLevel": "medium"
+    }
+  ]
+}

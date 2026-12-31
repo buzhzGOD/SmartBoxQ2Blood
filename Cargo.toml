@@ -1,0 +1,21 @@
+[workspace]
+members = ["launcher/core", "launcher"]
+default-members = ["launcher/core"]
+resolver = "2"
+
+# Патчи перенесены из SmartBoxQ2Tools (MIT): Mali-400/GLES2, Home и Android suspend.
+[patch.crates-io]
+egui_glow = { path = "vendor/egui_glow" }
+winit = { path = "vendor/winit" }
+eframe = { path = "vendor/eframe" }
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/buzhzGOD/SmartBoxQ2Blood"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
