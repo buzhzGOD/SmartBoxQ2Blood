@@ -410,31 +410,40 @@ impl AndroidApi {
         });
     }
 
-    /// 0 — Shizuku не запущен, 1 — нет разрешения, 2 — можно выполнять команды.
-    pub fn shizuku_status(&self) -> i32 {
+    /// Best-effort JNI calls to `ShizukuBridge`: status returns 0 without the Java
+    /// class (e.g. a stripped APK build), and every call clears the Java exception
+    /// so it never aborts the process.
+    fn bridge_static(&self, name: &str, sig: &str, with_string: Option<&str>) -> Option<jint> {
         let vm = self.vm();
-        let Ok(mut env) = vm.attach_current_thread() else {
-            return 0;
-        };
+        let mut env = vm.attach_current_thread().ok()?;
         let result = env.with_local_frame(8, |env| -> jni::errors::Result<jint> {
-            env.call_static_method(BRIDGE_CLASS, "status", "()I", &[])?
-                .i()
+            match with_string {
+                Some(value) => {
+                    let arg = env.new_string(value)?;
+                    env.call_static_method(BRIDGE_CLASS, name, sig, &[JValue::Object(&arg)])?
+                        .i()
+                }
+                None => env.call_static_method(BRIDGE_CLASS, name, sig, &[])?.i(),
+            }
         });
-        result.unwrap_or(0)
+        match result {
+            Ok(value) => Some(value),
+            Err(_) => {
+                let _ = env.exception_clear();
+                None
+            }
+        }
+    }
+
+    /// 0 - Shizuku not installed or not granted, 1 - granted, 2 - installed but no permission.
+    pub fn shizuku_status(&self) -> i32 {
+        self.bridge_static("status", "()I", None).unwrap_or(0)
     }
 
     pub fn shizuku_request_permission(&self) -> bool {
-        let vm = self.vm();
-        let Ok(mut env) = vm.attach_current_thread() else {
-            return false;
-        };
-        env.with_local_frame(8, |env| -> jni::errors::Result<()> {
-            env.call_static_method(BRIDGE_CLASS, "requestPermission", "()V", &[])?;
-            Ok(())
-        })
-        .is_ok()
+        self.bridge_static("requestPermission", "()V", None)
+            .is_some()
     }
-
     /// Запускает argv через Shizuku без shell-строки; вывод декодируется из base64
     /// и обрезается как в ADB-эталоне.
     pub fn shizuku_exec(&self, args: &[&str], timeout_ms: i64) -> Result<ExecOutput, String> {
