@@ -710,9 +710,8 @@ impl Q2App {
         self.menu_index = 0;
         self.service_index = 0;
         self.clean_offset = 0;
-        if self.status.poll(&self.api, true) && self.status.value == 2 {
-            self.service.send(Request::Refresh);
-        } else if self.status.value == 2 {
+        self.status.poll(&self.api, true);
+        if self.status.value == 2 {
             self.service.send(Request::Refresh);
         }
     }
@@ -774,20 +773,10 @@ impl Q2App {
                 self.modal = Modal::None;
                 if index == 1 {
                     match action {
-                        ConfirmAction::Apply => {
-                            self.seen_plan = None;
-                            self.service.send(Request::Apply { token });
-                        }
-                        ConfirmAction::Restore => {
-                            self.seen_restore = None;
-                            self.service.send(Request::Restore { token });
-                        }
+                        ConfirmAction::Apply => self.service.send(Request::Apply { token }),
+                        ConfirmAction::Restore => self.service.send(Request::Restore { token }),
                     }
                 } else {
-                    match action {
-                        ConfirmAction::Apply => self.seen_plan = None,
-                        ConfirmAction::Restore => self.seen_restore = None,
-                    }
                     self.service.send(Request::Cancel);
                 }
             }
@@ -817,12 +806,8 @@ impl Q2App {
         } else if escape {
             match self.modal.clone() {
                 Modal::Context { .. } => self.modal = Modal::None,
-                Modal::Confirm { action, .. } => {
+                Modal::Confirm { .. } => {
                     self.modal = Modal::None;
-                    match action {
-                        ConfirmAction::Apply => self.seen_plan = None,
-                        ConfirmAction::Restore => self.seen_restore = None,
-                    }
                     self.service.send(Request::Cancel);
                 }
                 _ => self.modal = Modal::None,
@@ -1163,6 +1148,9 @@ impl Q2App {
         if self.service_screen == ServiceScreen::Menu {
             self.view = View::Home;
             self.modal = Modal::None;
+            self.seen_plan = None;
+            self.seen_restore = None;
+            self.service.send(Request::Cancel);
         } else {
             self.service_screen = ServiceScreen::Menu;
             self.service_index = 0;
@@ -1174,7 +1162,8 @@ impl Q2App {
             0 => {
                 self.service_screen = ServiceScreen::Overview;
                 self.service_index = 0;
-                if self.status.poll(&self.api, true) && self.status.value == 2 {
+                self.status.poll(&self.api, true);
+                if self.status.value == 2 {
                     self.service.send(Request::Refresh);
                 }
             }
@@ -1602,13 +1591,19 @@ fn service_button(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool)
     if selected {
         response.scroll_to_me(Some(Align::Center));
     }
-    response.clicked()
+    enabled && response.clicked()
 }
 
 impl Q2App {
     fn open_confirmation_if_needed(&mut self) {
         if self.view != View::Service || self.modal != Modal::None || self.service_state.mutating {
             return;
+        }
+        if self.service_state.plan.is_none() {
+            self.seen_plan = None;
+        }
+        if self.service_state.restore.is_none() {
+            self.seen_restore = None;
         }
         if let Some(plan) = self.service_state.plan.clone() {
             if self.seen_plan.as_deref() != Some(plan.token.as_str()) {

@@ -241,20 +241,19 @@ impl Worker {
             .shell(&["getprop", "ro.serialno"], false)
             .map(|result| result.stdout.trim().to_string())
             .unwrap_or_default();
-        let serial = if !serial.is_empty() {
-            serial
-        } else {
-            let android_id = self
-                .shell
-                .shell(&["settings", "get", "secure", "android_id"], false)
-                .map(|result| result.stdout.trim().to_string())
-                .unwrap_or_default();
-            if android_id.is_empty() {
-                "on-device".to_string()
-            } else {
-                format!("android-{android_id}")
-            }
-        };
+        if !serial.is_empty() {
+            self.serial = serial.clone();
+            return serial;
+        }
+        let android_id = self
+            .shell
+            .shell(&["settings", "get", "secure", "android_id"], false)
+            .map(|result| result.stdout.trim().to_string())
+            .unwrap_or_default();
+        if android_id.is_empty() {
+            return "on-device".to_string();
+        }
+        let serial = format!("android-{android_id}");
         self.serial = serial.clone();
         serial
     }
@@ -265,6 +264,16 @@ impl Worker {
         self.load_profiles();
         self.load_backups();
         if status != 2 {
+            self.pending_plan = None;
+            self.pending_restore = None;
+            let mut state = lock(&self.state);
+            state.rows.clear();
+            state.device = None;
+            state.plan = None;
+            state.restore = None;
+            state.busy = None;
+            state.mutating = false;
+            drop(state);
             self.log("Shizuku: нет доступа. Выдайте разрешение в «Q2 Сервис → Обзор».");
             return;
         }
@@ -412,28 +421,47 @@ impl Worker {
             self.log("✗ Нет снимка устройства");
             return;
         };
-        match core_profile::build_user_profile(snapshot, selected, None) {
-            Ok(raw) => {
-                let id = raw
-                    .get("profileId")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("profile")
-                    .to_string();
-                let directory = self.data_root.join("profiles");
-                let path = directory.join(format!("{id}.json"));
-                match write_json(&path, &raw) {
-                    Ok(()) => {
-                        self.log(format!(
-                            "Профиль создан: {} (пакетов {})",
-                            path.display(),
-                            selected.len()
-                        ));
-                        self.load_profiles();
-                    }
-                    Err(error) => self.fail("сохранение профиля", error),
+        let base_raw = match core_profile::build_user_profile(snapshot, selected, None) {
+            Ok(raw) => raw,
+            Err(error) => {
+                self.fail("создание профиля", error);
+                return;
+            }
+        };
+        let base_id = base_raw
+            .get("profileId")
+            .and_then(|value| value.as_str())
+            .unwrap_or("profile")
+            .to_string();
+        let directory = self.data_root.join("profiles");
+        let mut id = base_id.clone();
+        let mut suffix = 2u32;
+        while directory.join(format!("{id}.json")).exists() {
+            id = format!("{base_id}-{suffix}");
+            suffix += 1;
+        }
+        let raw = if id == base_id {
+            base_raw
+        } else {
+            match core_profile::build_user_profile(snapshot, selected, Some(&id)) {
+                Ok(raw) => raw,
+                Err(error) => {
+                    self.fail("создание профиля", error);
+                    return;
                 }
             }
-            Err(error) => self.fail("создание профиля", error),
+        };
+        let path = directory.join(format!("{id}.json"));
+        match write_json(&path, &raw) {
+            Ok(()) => {
+                self.log(format!(
+                    "Профиль создан: {} (пакетов {})",
+                    path.display(),
+                    selected.len()
+                ));
+                self.load_profiles();
+            }
+            Err(error) => self.fail("сохранение профиля", error),
         }
     }
 
@@ -602,7 +630,7 @@ impl Worker {
             state.mutating = true;
             state.busy = Some("Восстановление пакетов".to_string());
         }
-        let serial = self.serial.clone();
+        let serial = self.resolve_serial();
         self.log(format!(
             "Восстановление {} пакет(ов), код {}",
             preview.changed_entries.len(),

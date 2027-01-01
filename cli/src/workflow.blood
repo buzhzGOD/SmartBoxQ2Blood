@@ -185,32 +185,7 @@ priv fn pretty_write(value: std.json.Value, level: u64, mut out: str) {
             }
         }
         .Number { value: n } => std.text.push(mut out, n.text.clone())
-        .Str { value: s } => {
-            std.text.push(mut out, "\"")
-            let i: u64 = 0
-            let len = s.len()
-            while i < len {
-                let c = s.byte(i)
-                if c == 34u8 {
-                    std.text.push(mut out, "\\\"")
-                } else if c == 92u8 {
-                    std.text.push(mut out, "\\\\")
-                } else if c < 128u8 {
-                    std.text.push_byte(mut out, c)
-                } else {
-                    let decoded = std.text.decode_char(s.clone(), i)
-                    let step = decoded.len
-                    if step == 0u64 {
-                        i = len
-                    } else {
-                        std.text.push(mut out, s[i..i + step])
-                        i = i + step - 1u64
-                    }
-                }
-                i = i + 1
-            }
-            std.text.push(mut out, "\"")
-        }
+        .Str { value: s } => push_json_string(s, mut out)
         .List { items } => {
             if std.buf.len(items) == 0 {
                 std.text.push(mut out, "[]")
@@ -328,7 +303,7 @@ pub fn manifest_parse(value: std.json.Value) -> Result<BackupManifest, Err> {
     let current_home: Option<str> = if current_home_value.is_null() {
         Option.None
     } else {
-        match non_empty_string(current_home_value.clone()) {
+        match current_home_value.clone().as_str() {
             .Some(s) => Option.Some(s.clone()),
             .None => return Result.Err(data("Бэкап содержит недопустимое поле currentHomePackage")),
         }

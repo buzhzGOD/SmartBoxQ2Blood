@@ -96,7 +96,7 @@ fn failure_detail(out: Output0) -> str {
 
 fn checked(adb_exe: str, args: Vec<str>) -> Result<Output0, Err> needs { std.sys.Process } {
     let out = run_adb(adb_exe.clone(), args.clone())
-    if out.stderr == "spawnfail" {
+    if out.stderr.starts_with("spawnfail") {
         return Result.Err(adb("Не удалось запустить $adb_exe"))
     }
     if out.stderr.starts_with("timeout:") {
@@ -164,7 +164,7 @@ pub fn shell(adb_exe: str, serial: str, args: Vec<str>, check: bool) -> Result<O
     let full = std.text.join(args.clone(), " ")
     let all: Vec<str> = ["-s", serial.clone(), "shell", full.clone()]
     let out = run_adb(adb_exe.clone(), all.clone())
-    if out.stderr == "spawnfail" {
+    if out.stderr.starts_with("spawnfail") {
         return Result.Err(adb("Не удалось запустить $adb_exe"))
     }
     if out.stderr.starts_with("timeout:") {

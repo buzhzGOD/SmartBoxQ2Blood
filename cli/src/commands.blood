@@ -21,8 +21,20 @@ pub fn resolve_data_root(explicit: Option<str>, cwd: str) -> DataRoot needs { st
     let exe = std.sys.Process.self_path() catch { std.sys.IoError { .. } => "".clone() }
     if exe.len() > 0 {
         let exe_dir = std.path.parent(exe.clone()) catch { std.NotFound { .. } => "".clone() }
-        if exe_dir.len() > 0 && exists_dir(std.path.join(exe_dir.clone(), "device-data")) {
-            return DataRoot { path: exe_dir.clone() }
+        let dir = exe_dir.clone()
+        let depth: u64 = 0
+        while depth < 8u64 && dir.len() > 0 {
+            let candidate = std.path.join(dir.clone(), "device-data")
+            if exists_dir(candidate.clone()) {
+                return DataRoot { path: candidate }
+            }
+            let parent = std.path.parent(dir.clone()) catch { std.NotFound { .. } => "".clone() }
+            if parent == dir {
+                dir = "".clone()
+            } else {
+                dir = parent
+            }
+            depth = depth + 1
         }
     }
     DataRoot { path: std.path.join(cwd.clone(), "device-data") }
@@ -33,6 +45,10 @@ pub fn exists_dir(path: str) -> bool needs { std.sys.Fs } {
         std.sys.IoError { .. } => return false
     }
     meta.kind == std.sys.FileKind.Dir
+}
+
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path.clone()) catch { std.sys.IoError { .. } => false }
 }
 
 pub fn load_profile_file(path: str) -> Result<Profile, Err> needs { std.sys.Fs } {
@@ -62,8 +78,7 @@ pub fn print_out(text: str) needs { std.sys.Stdio } {
 
 pub fn dev_data_dir(root: DataRoot, serial: str, fingerprint: str, sub: str) -> str {
     let key = device_key(serial.clone(), fingerprint.clone())
-    let device_dir = std.path.join(root.path.clone(), "device-data")
-    let key_dir = std.path.join(device_dir, key.clone())
+    let key_dir = std.path.join(root.path.clone(), key.clone())
     std.path.join(key_dir, sub.clone())
 }
 
@@ -154,7 +169,13 @@ pub fn cmd_apply(adb: Adb, root: DataRoot, serial: str, profile_path: str, apply
     }
     let fingerprint = snapshot_fingerprint(snapshot.clone())
     let stamp = date_stamp()
-    let backup_dir = std.path.join(dev_data_dir(root, serial.clone(), fingerprint.clone(), "backups"), stamp)
+    let backups_root = dev_data_dir(root, serial.clone(), fingerprint.clone(), "backups")
+    let backup_dir = std.path.join(backups_root.clone(), stamp.clone())
+    let suffix: u64 = 0
+    while path_exists(backup_dir.clone()) {
+        suffix = suffix + 1u64
+        backup_dir = std.path.join(backups_root.clone(), "${stamp}-$suffix")
+    }
     let manifest_path = std.path.join(backup_dir, "manifest.json")
     let entries: Vec<BackupEntry> = []
     for item in plan.items.clone() {
@@ -187,9 +208,21 @@ pub fn cmd_apply(adb: Adb, root: DataRoot, serial: str, profile_path: str, apply
             .Some(updated) => { manifest = updated }
             .None => {}
         }
-        write_manifest(manifest_path.clone(), manifest.clone())?
         changed.push(idx)
-        let refreshed = collect_snapshot(adb.exe.clone(), serial.clone())?
+        match write_manifest(manifest_path.clone(), manifest.clone()) {
+            .Ok(_) => {}
+            .Err(err) => {
+                let detail = rollback(adb.exe.clone(), serial.clone(), mut manifest.clone(), changed.clone(), manifest_path.clone())
+                return Result.Err(policy("${err.message} $detail"))
+            }
+        }
+        let refreshed = match collect_snapshot(adb.exe.clone(), serial.clone()) {
+            .Ok(value) => value,
+            .Err(err) => {
+                let detail = rollback(adb.exe.clone(), serial.clone(), mut manifest.clone(), changed.clone(), manifest_path.clone())
+                return Result.Err(policy("${err.message} $detail"))
+            }
+        }
         let health_err = health_after_disable(refreshed.clone(), snapshot.clone(), name.clone())
         match health_err {
             .Some(message) => {
@@ -267,7 +300,7 @@ priv fn same_str(a: str, b: str) -> bool {
     true
 }
 
-pub fn cmd_restore(adb: Adb, serial: str, backup_dir: str, apply: bool, token: Option<str>) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+pub fn cmd_restore(adb_path: Option<str>, serial: str, backup_dir: str, apply: bool, token: Option<str>) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let manifest_path = std.path.join(backup_dir.clone(), "manifest.json")
     let text = read_text(manifest_path.clone())?
     let raw = parse_json_text(text)?
@@ -290,7 +323,7 @@ pub fn cmd_restore(adb: Adb, serial: str, backup_dir: str, apply: bool, token: O
         let entry = manifest.packages.get(idx) ?? BackupEntry { package: "", original_enabled: true, changed: false }
         names.push(entry.package.clone())
     }
-    let token_expected = verification_token(manifest.serial.clone(), manifest.profile_hash.clone(), changed.len())
+    let token_expected = verification_token(serial.clone(), manifest.profile_hash.clone(), changed.len())
     print_out("Будут восстановлены: ${std.text.join(names.clone(), ", ")}\nVerification token: $token_expected\n")
     if !apply {
         print_out("Восстановление не выполнено: добавьте --apply после проверки списка.\n")
@@ -303,6 +336,7 @@ pub fn cmd_restore(adb: Adb, serial: str, backup_dir: str, apply: bool, token: O
     if provided != token_expected {
         return Result.Err(policy("Неверный verification token для восстановления"))
     }
+    let adb = resolve_adb(adb_path)?
     require_device(adb.exe.clone(), serial.clone())?
     let snapshot = collect_snapshot(adb.exe.clone(), serial.clone())?
     if manifest.serial != serial || !same_str(manifest.fingerprint.clone(), snapshot_fingerprint(snapshot.clone())) {
@@ -316,35 +350,46 @@ pub fn cmd_restore(adb: Adb, serial: str, backup_dir: str, apply: bool, token: O
         match res {
             .Ok(_) => {}
             .Err(err) => {
-                let suffix = restore_error_detail(restored.clone(), manifest.clone(), changed.clone(), idx)
+                let suffix = restore_error_detail(restored.clone(), manifest.clone())
                 return Result.Err(policy("${err.message} $suffix"))
             }
         }
-        let refreshed = collect_snapshot(adb.exe.clone(), serial.clone())?
+        let refreshed = match collect_snapshot(adb.exe.clone(), serial.clone()) {
+            .Ok(value) => value,
+            .Err(err) => {
+                let suffix = restore_error_detail(restored.clone(), manifest.clone())
+                return Result.Err(policy("${err.message} $suffix"))
+            }
+        }
         let healthy = match find_state(refreshed.clone(), name.clone()) {
             .Some(st) => !st.disabled && st.enabled,
             .None => false
         }
         if !healthy {
-            let suffix = restore_error_detail(restored.clone(), manifest.clone(), changed.clone(), idx)
+            let suffix = restore_error_detail(restored.clone(), manifest.clone())
             return Result.Err(policy("После восстановления $name health check не пройден $suffix"))
         }
         match update_entry(manifest.clone(), idx, false) {
             .Some(updated) => { manifest = updated }
             .None => {}
         }
-        write_manifest(manifest_path.clone(), manifest.clone())?
+        match write_manifest(manifest_path.clone(), manifest.clone()) {
+            .Ok(_) => {}
+            .Err(err) => {
+                let suffix = restore_error_detail(restored.clone(), manifest.clone())
+                return Result.Err(policy("${err.message} $suffix"))
+            }
+        }
         restored.push(name.clone())
     }
     print_out("Восстановление завершено и подтверждено.\n")
     Result.Ok(0u64)
 }
 
-priv fn restore_error_detail(restored: Vec<str>, manifest: BackupManifest, changed: Vec<u64>, failed_index: u64) -> str {
+priv fn restore_error_detail(restored: Vec<str>, manifest: BackupManifest) -> str {
     let remaining: Vec<str> = []
-    for idx in changed.clone() {
-        if idx >= failed_index {
-            let entry = manifest.packages.get(idx) ?? BackupEntry { package: "", original_enabled: true, changed: false }
+    for entry in manifest.packages.clone() {
+        if entry.changed {
             remaining.push(entry.package.clone())
         }
     }
@@ -356,12 +401,13 @@ priv fn restore_error_detail(restored: Vec<str>, manifest: BackupManifest, chang
     "$detail Повторите restore с этим бэкапом; будут обработаны только оставшиеся: ${std.text.join(remaining, ", ")}"
 }
 
-pub fn cmd_install_launcher(adb: Adb, serial: str, apk: str, apply: bool) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+pub fn cmd_install_launcher(adb_path: Option<str>, serial: str, apk: str, apply: bool) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let path = std.path.resolve(apk.clone()) catch { std.sys.IoError { .. } => apk.clone() }
     let valid = is_apk_file(path.clone())
     if !valid {
         return Result.Err(data("--apk должен указывать на существующий APK"))
     }
+    let adb = resolve_adb(adb_path)?
     require_device(adb.exe.clone(), serial.clone())?
     if !apply {
         print_out("Будет установлен: $path. Добавьте --apply для выполнения.\n")

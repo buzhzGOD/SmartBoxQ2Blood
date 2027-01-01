@@ -31,52 +31,60 @@ priv fn parse_flags(args: Vec<str>) -> Result<Flags, Err> {
     let i: u64 = 0
     while i < args.clone().len() {
         let a = (args.get(i) ?? "").clone()
+        let eq_form = a.starts_with("--") && a.contains("=")
         let next_value: Option<str> = Option.None
         let name = a.clone()
-        if a.starts_with("--") && a.contains("=") {
+        if eq_form {
             let pair = a.split_once("=") catch { std.NotFound { .. } => { name = a.clone(); std.text.Pair { before: a.clone(), after: "".clone() } } }
             name = pair.before.clone()
             next_value = Option.Some(pair.after.clone())
         } else if a.starts_with("--") && i + 1 < args.clone().len() {
-            next_value = Option.Some((args.get(i + 1) ?? "").clone())
+            let candidate = (args.get(i + 1) ?? "").clone()
+            if !candidate.starts_with("--") {
+                next_value = Option.Some(candidate)
+            }
         }
+        let step: u64 = if eq_form { 1u64 } else { 2u64 }
         match name.clone() {
             "--adb-path" => {
                 let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--adb-path требует значение")) }
                 f.adb_path = Option.Some(v)
-                i = i + 2
+                i = i + step
             }
             "--data-root" => {
                 let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--data-root требует значение")) }
                 f.data_root = Option.Some(v)
-                i = i + 2
+                i = i + step
             }
             "--serial" => {
                 let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--serial требует значение")) }
                 f.serial = Option.Some(v)
-                i = i + 2
+                i = i + step
             }
             "--profile" => {
                 let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--profile требует значение")) }
                 f.profile = Option.Some(v)
-                i = i + 2
+                i = i + step
             }
             "--backup" => {
                 let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--backup требует значение")) }
                 f.backup = Option.Some(v)
-                i = i + 2
+                i = i + step
             }
             "--apk" => {
                 let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--apk требует значение")) }
                 f.apk = Option.Some(v)
-                i = i + 2
+                i = i + step
             }
             "--token" => {
                 let v = match next_value { .Some(x) => x, .None => return Result.Err(data("--token требует значение")) }
                 f.token = Option.Some(v)
-                i = i + 2
+                i = i + step
             }
             "--apply" => {
+                if eq_form {
+                    return Result.Err(data("--apply не принимает значение"))
+                }
                 f.apply = true
                 i = i + 1
             }
@@ -120,6 +128,10 @@ priv fn run_command(argv: Vec<str>) -> Result<u64, Err> needs { std.sys.Process,
     }
     if command == "profile-validate" {
         let f = parse_flags(rest.clone())?
+        if f.positionals.len() > 1u64 {
+            let extra = (f.positionals.get(1) ?? "").clone()
+            return Result.Err(data("лишний аргумент: $extra"))
+        }
         let path = match f.profile.clone() {
             .Some(p) => p.clone(),
             .None => (f.positionals.get(0) ?? "").clone()
@@ -130,6 +142,10 @@ priv fn run_command(argv: Vec<str>) -> Result<u64, Err> needs { std.sys.Process,
         return cmd_profile_validate(path)
     }
     let flags = parse_flags(rest.clone())?
+    if flags.positionals.len() > 0u64 {
+        let extra = (flags.positionals.get(0) ?? "").clone()
+        return Result.Err(data("лишний аргумент: $extra"))
+    }
     match command.clone() {
         "doctor" => {
             let adb = resolve_adb(flags.adb_path.clone())?
@@ -140,39 +156,37 @@ priv fn run_command(argv: Vec<str>) -> Result<u64, Err> needs { std.sys.Process,
             cmd_devices(adb)
         }
         "diagnose" => {
-            let adb = resolve_adb(flags.adb_path.clone())?
             let serial = require_flag(flags.serial.clone(), "--serial")?
+            let adb = resolve_adb(flags.adb_path.clone())?
             let root = resolve_data_root(flags.data_root.clone(), current_dir())
             cmd_diagnose(adb, root, serial)
         }
         "plan" => {
-            let adb = resolve_adb(flags.adb_path.clone())?
             let serial = require_flag(flags.serial.clone(), "--serial")?
             let profile = require_flag(flags.profile.clone(), "--profile")?
+            let adb = resolve_adb(flags.adb_path.clone())?
             cmd_plan(adb, serial, profile)
         }
         "apply" => {
-            let adb = resolve_adb(flags.adb_path.clone())?
             let serial = require_flag(flags.serial.clone(), "--serial")?
             let profile = require_flag(flags.profile.clone(), "--profile")?
+            let adb = resolve_adb(flags.adb_path.clone())?
             let root = resolve_data_root(flags.data_root.clone(), current_dir())
             cmd_apply(adb, root, serial, profile, flags.apply, flags.token.clone())
         }
         "restore" => {
-            let adb = resolve_adb(flags.adb_path.clone())?
             let serial = require_flag(flags.serial.clone(), "--serial")?
             let backup = require_flag(flags.backup.clone(), "--backup")?
-            cmd_restore(adb, serial, backup, flags.apply, flags.token.clone())
+            cmd_restore(flags.adb_path.clone(), serial, backup, flags.apply, flags.token.clone())
         }
         "install-launcher" => {
-            let adb = resolve_adb(flags.adb_path.clone())?
             let serial = require_flag(flags.serial.clone(), "--serial")?
             let apk = require_flag(flags.apk.clone(), "--apk")?
-            cmd_install_launcher(adb, serial, apk, flags.apply)
+            cmd_install_launcher(flags.adb_path.clone(), serial, apk, flags.apply)
         }
         "open-home-selector" => {
-            let adb = resolve_adb(flags.adb_path.clone())?
             let serial = require_flag(flags.serial.clone(), "--serial")?
+            let adb = resolve_adb(flags.adb_path.clone())?
             cmd_open_home_selector(adb, serial)
         }
         _ => Result.Err(data("неизвестная команда: $command")),

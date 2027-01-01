@@ -69,6 +69,18 @@ $r = Run @('plan', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001', '--profil
 Check 'plan token' ($r.Code -eq 0 -and $r.Out -match 'Verification token: 30FE972F01FD' -and $r.Out -match 'disable-user --user 0 com\.example\.ads')
 Write-Host $r.Out
 
+$r = Run @('plan', "--adb-path=$FakeAdb", '--serial=Q2GOLDEN0001', "--profile=$Profile")
+Check 'plan equals-form flags' ($r.Code -eq 0 -and $r.Out -match 'Verification token: 30FE972F01FD')
+
+$r = Run @('plan', '--adb-path', $FakeAdb, '--serial', '--profile', $Profile)
+Check 'flag missing value' ($r.Code -eq 2 -and $r.Err -match '--serial')
+
+$r = Run @('devices', '--adb-path', $FakeAdb, 'extra')
+Check 'extra positional rejected' ($r.Code -eq 2 -and $r.Err -match 'extra')
+
+$r = Run @('apply', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001', '--profile', $Profile, '--apply=true')
+Check 'apply flag rejects value' ($r.Code -eq 2 -and $r.Err -match '--apply')
+
 $r = Run @('plan', '--adb-path', $FakeAdb, '--serial', 'WRONG', '--profile', $Profile)
 Check 'plan unknown serial' ($r.Code -eq 2 -and $r.Err -match 'WRONG')
 Write-Host $r.Err
@@ -95,6 +107,13 @@ if ($manifest) {
     Check 'restore dry-run' ($r.Code -eq 0 -and $r.Out -match 'Verification token: 30FE972F01FD')
     Write-Host $r.Out
 
+    $missingAdb = Join-Path $WorkDir 'no-such-adb.exe'
+    $r = Run @('restore', '--adb-path', $missingAdb, '--serial', 'Q2GOLDEN0001', '--backup', $backupDir)
+    Check 'restore dry-run without adb' ($r.Code -eq 0 -and $r.Out -match 'Verification token: 30FE972F01FD')
+
+    $r = Run @('restore', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001', '--backup', $backupDir, '--apply', '--token', 'BAD')
+    Check 'restore bad token' ($r.Code -eq 2 -and $r.Err -match 'token')
+
     $r = Run @('restore', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001', '--backup', $backupDir, '--apply', '--token', '30FE972F01FD')
     Check 'restore ok' ($r.Code -eq 0)
     Write-Host $r.Out
@@ -115,6 +134,11 @@ if ($diag) {
 
 $r = Run @('install-launcher', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001', '--apk', (Join-Path $WorkDir 'missing.apk'))
 Check 'install missing apk' ($r.Code -eq 2 -and $r.Err -match 'APK')
+
+$notApk = Join-Path $WorkDir 'not-apk.txt'
+[IO.File]::WriteAllText($notApk, 'x')
+$r = Run @('install-launcher', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001', '--apk', $notApk)
+Check 'install non-apk rejected' ($r.Code -eq 2 -and $r.Err -match 'APK')
 
 $r = Run @('open-home-selector', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001')
 Check 'open home selector' ($r.Code -eq 0 -and $r.Out -match 'Starting: Intent')

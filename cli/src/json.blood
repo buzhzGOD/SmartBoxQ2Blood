@@ -57,7 +57,7 @@ priv fn push_canonical(value: std.json.Value, mut out: str) {
     }
 }
 
-priv fn push_json_string(s: str, mut out: str) {
+pub fn push_json_string(s: str, mut out: str) {
     std.text.push(mut out, "\"")
     let i: u64 = 0
     let n = s.len()

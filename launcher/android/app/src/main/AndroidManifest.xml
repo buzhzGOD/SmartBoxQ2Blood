@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Shizuku API 13.1.5 заявляет minSdk 24; на Q2 (API 23) используется только newProcess/waitForTimeout, доступные с API 21. -->
+    <!-- Shizuku API 13.1.5 заявляет minSdk 24; проект поддерживает Android 6+ (minSdk 23), Q2 работает на Android 7.1.2 (API 25); используется только newProcess/waitForTimeout, доступные с API 21. -->
     <uses-sdk tools:overrideLibrary="rikka.shizuku.api,rikka.shizuku.provider,rikka.shizuku.shared,rikka.shizuku.aidl" />
 
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />

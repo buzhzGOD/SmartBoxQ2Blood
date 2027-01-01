@@ -417,13 +417,18 @@ impl AndroidApi {
         let vm = self.vm();
         let mut env = vm.attach_current_thread().ok()?;
         let result = env.with_local_frame(8, |env| -> jni::errors::Result<jint> {
-            match with_string {
+            let call = match with_string {
                 Some(value) => {
                     let arg = env.new_string(value)?;
                     env.call_static_method(BRIDGE_CLASS, name, sig, &[JValue::Object(&arg)])?
-                        .i()
                 }
-                None => env.call_static_method(BRIDGE_CLASS, name, sig, &[])?.i(),
+                None => env.call_static_method(BRIDGE_CLASS, name, sig, &[])?,
+            };
+            if sig.ends_with(")V") {
+                call.v()?;
+                Ok(0)
+            } else {
+                call.i()
             }
         });
         match result {
@@ -435,7 +440,8 @@ impl AndroidApi {
         }
     }
 
-    /// 0 - Shizuku not installed or not granted, 1 - granted, 2 - installed but no permission.
+    /// 0 - Shizuku is not running (or the bridge class is missing),
+    /// 1 - running without permission, 2 - permission granted.
     pub fn shizuku_status(&self) -> i32 {
         self.bridge_static("status", "()I", None).unwrap_or(0)
     }
