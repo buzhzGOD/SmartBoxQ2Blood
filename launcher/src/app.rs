@@ -12,8 +12,8 @@ use eframe::egui::{
 
 use crate::android_api::{AndroidApi, AppEntry};
 use crate::model::{
-    clamp_index, lru_evictions, parse_list, push_recent, restore_selection, toggle_favorite,
-    ICON_CACHE_LIMIT, RECENTS_LIMIT,
+    clamp_index, lru_evictions, parse_list, push_recent, restore_selection,
+    roles_ready_for_package_actions, toggle_favorite, ICON_CACHE_LIMIT, RECENTS_LIMIT,
 };
 use crate::navigation::{move_section, Direction, Section};
 use crate::service::{
@@ -1132,11 +1132,22 @@ impl Q2App {
 }
 
 impl Q2App {
+    fn roles_ready_for_package_actions(&self) -> bool {
+        roles_ready_for_package_actions(
+            self.service_state.device.is_some(),
+            self.service_state
+                .device
+                .as_ref()
+                .is_some_and(|device| device.role_discovery_complete),
+        )
+    }
+
     fn selectable_rows(&self) -> Vec<&service::RowView> {
+        let roles_ready = self.roles_ready_for_package_actions();
         self.service_state
             .rows
             .iter()
-            .filter(|row| row.enabled && row.blocked.is_none())
+            .filter(|row| roles_ready && row.enabled && row.blocked.is_none())
             .collect()
     }
 
@@ -1176,10 +1187,6 @@ impl Q2App {
             3 => {
                 self.service_screen = ServiceScreen::Overview;
                 self.service_index = 0;
-                self.status.poll(&self.api, true);
-                if self.status.value == 2 {
-                    self.service.send(Request::Refresh);
-                }
             }
             4 => {
                 self.service_screen = ServiceScreen::Log;
@@ -1270,6 +1277,10 @@ impl Q2App {
             self.show_toast("Дождитесь завершения операции");
             return;
         }
+        if !self.roles_ready_for_package_actions() {
+            self.show_toast("Нужен снимок устройства с проверенными системными ролями");
+            return;
+        }
         if index == 0 {
             if self.clean_selected.is_empty() {
                 self.show_toast("Отметьте пакеты для отключения");
@@ -1300,6 +1311,10 @@ impl Q2App {
     fn service_profile_action(&mut self, index: usize) {
         if mutation_running(&self.service_state) {
             self.show_toast("Дождитесь завершения операции");
+            return;
+        }
+        if !self.roles_ready_for_package_actions() {
+            self.show_toast("Нужен снимок устройства с проверенными системными ролями");
             return;
         }
         let Some(profile) = self.service_state.profiles.get(index).cloned() else {
@@ -1383,6 +1398,10 @@ impl Q2App {
                     }
                 });
                 ui.add_space(10.0);
+                let role_discovery_complete = state
+                    .device
+                    .as_ref()
+                    .is_some_and(|device| device.role_discovery_complete);
                 match screen {
                     ServiceScreen::Menu => {
                         if let Some(device) = &state.device {
@@ -1393,13 +1412,30 @@ impl Q2App {
                                     device.manufacturer, device.model, device.android, device.current_home
                                 ),
                             );
+                        } else if state.busy.is_some() {
+                            info_line(ui, "Снимок устройства загружается…");
+                        } else if status == 2 {
+                            info_line(
+                                ui,
+                                "Shizuku подключён; если снимка нет, обновите его на экране «Обзор».",
+                            );
+                        } else if status == 1 {
+                            info_line(
+                                ui,
+                                "Выдайте разрешение Shizuku и обновите снимок на экране «Обзор».",
+                            );
                         } else {
-                            info_line(ui, "Подключите Shizuku и обновите снимок на экране «Обзор».");
+                            info_line(
+                                ui,
+                                "Запустите Shizuku и обновите снимок на экране «Обзор».",
+                            );
                         }
                         let selectable = state
                             .rows
                             .iter()
-                            .filter(|row| row.enabled && row.blocked.is_none())
+                            .filter(|row| {
+                                role_discovery_complete && row.enabled && row.blocked.is_none()
+                            })
                             .count();
                         let restore_packages: usize =
                             state.backups.iter().map(|backup| backup.remaining).sum();
@@ -1408,7 +1444,15 @@ impl Q2App {
                             .iter()
                             .filter(|backup| backup.remaining > 0)
                             .count();
-                        let clean_label = format!("Очистить приложения · доступно {selectable}");
+                        let clean_label = if state
+                            .device
+                            .as_ref()
+                            .is_some_and(|device| !device.role_discovery_complete)
+                        {
+                            "Очистка недоступна · роли не проверены".to_string()
+                        } else {
+                            format!("Очистить приложения · доступно {selectable}")
+                        };
                         let restore_label = if restore_packages == 0 {
                             "Восстановить · нет ожидающих пакетов".to_string()
                         } else {
@@ -1436,6 +1480,24 @@ impl Q2App {
                             info_line(ui, &format!("Home сейчас: {} · серийный номер: {}", device.current_home, device.serial));
                             info_line(ui, &format!("Пакетов: {} · отключено: {} · защищено: {}", device.total, device.disabled, device.protected));
                             info_line(ui, &format!("Ключ устройства: {} · отпечаток: {}", device.device_key, short_hash(&device.fingerprint)));
+                            if device.role_discovery_complete {
+                                info_line(
+                                    ui,
+                                    &format!(
+                                        "Системные роли проверены · специальные возможности: {} · администраторы: {} · VPN: {}",
+                                        device.active_accessibility_services,
+                                        device.active_device_admins,
+                                        device.active_vpn_services
+                                    ),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(
+                                        "Не удалось проверить активные системные роли; выбор пакетов и планирование заблокированы.",
+                                    )
+                                    .color(TEXT_WARN),
+                                );
+                            }
                         } else {
                             info_line(ui, "Снимок устройства ещё не получен.");
                         }
@@ -1466,13 +1528,30 @@ impl Q2App {
                         if state.rows.is_empty() {
                             info_line(ui, "Снимок ещё не загружен: экран «Обзор» → «Обновить снимок».");
                         }
+                        if state
+                            .device
+                            .as_ref()
+                            .is_some_and(|device| !device.role_discovery_complete)
+                        {
+                            ui.label(
+                                RichText::new(
+                                    "Проверка системных ролей не завершена; выбор пакетов заблокирован.",
+                                )
+                                .color(TEXT_WARN),
+                            );
+                        }
                         info_line(ui, "Показываются приложения устройства. Название не означает, что пакет безопасно отключать; ручной профиль будет помечен средним риском.");
                         info_line(ui, &format!("Отмечено: {} из {} доступных пакетов. Enter — отметить/снять.", clean_selected.len(), rows.len()));
                         let title = format!(
                             "Сохранить профиль и проверить план ({})",
                             clean_selected.len()
                         );
-                        if service_button(ui, &title, service_index == 0, !clean_selected.is_empty()) {
+                        if service_button(
+                            ui,
+                            &title,
+                            service_index == 0,
+                            role_discovery_complete && !clean_selected.is_empty(),
+                        ) {
                             action = ServiceUiAction::Clean(0);
                         }
                         let selected_row = service_index.saturating_sub(1);
@@ -1500,7 +1579,12 @@ impl Q2App {
                                 .filter(|label| *label != row.name)
                                 .map(|label| format!("{mark} {label}\n{}", row.name))
                                 .unwrap_or_else(|| format!("{mark} {}", row.name));
-                            if service_button(ui, &app_label, service_index == index + 1, true) {
+                            if service_button(
+                                ui,
+                                &app_label,
+                                service_index == index + 1,
+                                role_discovery_complete,
+                            ) {
                                 action = ServiceUiAction::Clean(index + 1);
                             }
                         }
@@ -1517,11 +1601,22 @@ impl Q2App {
                                 format!("ошибка: {}", profile.error.clone().unwrap_or_default())
                             } else if !profile.mismatches.is_empty() {
                                 format!("не подходит устройству: {}", profile.mismatches.join("; "))
+                            } else if state.device.is_none() {
+                                "сначала обновите снимок устройства".to_string()
+                            } else if !role_discovery_complete {
+                                "не удалось проверить системные роли".to_string()
                             } else {
                                 "готов к планированию · Enter — построить план".to_string()
                             };
                             let label = format!("{} · {} пакет(ов)\n{}", profile.name, profile.packages, detail);
-                            if service_button(ui, &label, service_index == index, profile.valid && profile.mismatches.is_empty()) {
+                            if service_button(
+                                ui,
+                                &label,
+                                service_index == index,
+                                role_discovery_complete
+                                    && profile.valid
+                                    && profile.mismatches.is_empty(),
+                            ) {
                                 action = ServiceUiAction::Profile(index);
                             }
                         }

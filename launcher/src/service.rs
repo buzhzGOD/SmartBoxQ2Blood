@@ -40,6 +40,10 @@ pub struct DeviceView {
     pub total: usize,
     pub disabled: usize,
     pub protected: usize,
+    pub role_discovery_complete: bool,
+    pub active_accessibility_services: usize,
+    pub active_device_admins: usize,
+    pub active_vpn_services: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -150,7 +154,6 @@ pub fn spawn(api: AndroidApi, ctx: egui::Context) -> ServiceHandle {
         ..Default::default()
     }));
     let worker_state = Arc::clone(&state);
-    let thread_tx = tx.clone();
     let _ = thread::Builder::new()
         .name("q2-service".to_string())
         .spawn(move || {
@@ -165,7 +168,6 @@ pub fn spawn(api: AndroidApi, ctx: egui::Context) -> ServiceHandle {
                 state: worker_state,
                 ctx,
             };
-            let _ = thread_tx.send(Request::Refresh);
             for request in rx {
                 worker.handle(request);
                 worker.ctx.request_repaint();
@@ -281,12 +283,9 @@ impl Worker {
             let mut state = lock(&self.state);
             state.plan = None;
             state.restore = None;
-        }
-        let serial = self.resolve_serial();
-        {
-            let mut state = lock(&self.state);
             state.busy = Some("Сбор снимка устройства".to_string());
         }
+        let serial = self.resolve_serial();
         match smartbox_q2_core::snapshot::collect_snapshot(&self.shell, &serial) {
             Ok(snapshot) => {
                 let rows: Vec<RowView> =
@@ -775,6 +774,10 @@ fn device_view(snapshot: &DeviceSnapshot, rows: &[RowView]) -> DeviceView {
         total: rows.len(),
         disabled: rows.iter().filter(|row| row.disabled).count(),
         protected: rows.iter().filter(|row| row.blocked.is_some()).count(),
+        role_discovery_complete: snapshot.role_discovery_complete,
+        active_accessibility_services: snapshot.active_accessibility_services.len(),
+        active_device_admins: snapshot.active_device_admins.len(),
+        active_vpn_services: snapshot.active_vpn_services.len(),
     }
 }
 

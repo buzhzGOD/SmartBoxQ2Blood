@@ -67,6 +67,10 @@ public final class ShizukuBridge {
             int code;
             if (process.waitForTimeout(timeoutMs, "MILLISECONDS")) {
                 code = process.waitFor();
+                try {
+                    process.destroy();
+                } catch (Throwable ignored) {
+                }
             } else {
                 try {
                     process.destroy();

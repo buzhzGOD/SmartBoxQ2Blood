@@ -6,6 +6,13 @@ use std::collections::BTreeSet;
 pub const RECENTS_LIMIT: usize = 8;
 pub const ICON_CACHE_LIMIT: usize = 64;
 
+pub fn roles_ready_for_package_actions(
+    snapshot_available: bool,
+    role_discovery_complete: bool,
+) -> bool {
+    snapshot_available && role_discovery_complete
+}
+
 /// Разбирает строку SharedPreferences (по строке на элемент), убирая пустые и дубликаты.
 pub fn parse_list(text: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
@@ -163,6 +170,14 @@ mod tests {
         assert_eq!(icon_request_window(10, 9, 2), 7..=9);
         assert_eq!(icon_request_window(3, 1, 5), 0..=2);
         assert!(icon_request_window(0, 0, 2).is_empty());
+    }
+
+    #[test]
+    fn package_actions_require_a_snapshot_with_complete_role_discovery() {
+        assert!(!roles_ready_for_package_actions(false, false));
+        assert!(!roles_ready_for_package_actions(false, true));
+        assert!(!roles_ready_for_package_actions(true, false));
+        assert!(roles_ready_for_package_actions(true, true));
     }
 
     #[test]
