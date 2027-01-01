@@ -1,0 +1,4 @@
+ACTIVITY MANAGER SERVICES (dumpsys activity services)
+  * ServiceRecord{service-id u0}
+    packageName=com.example.vpn
+    permission=android.permission.BIND_VPN_SERVICE

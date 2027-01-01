@@ -484,6 +484,7 @@ pub fn cmd_open_home_selector(adb: Adb, serial: str) -> Result<u64, Err> needs {
 
 priv fn rollback(adb_exe: str, serial: str, mut manifest: BackupManifest, changed: Vec<u64>, manifest_path: str) -> str needs { std.sys.Process, std.sys.Fs } {
     let failures: Vec<str> = []
+    let journal_failures: Vec<str> = []
     let i = changed.len()
     while i > 0 {
         i = i - 1
@@ -505,20 +506,31 @@ priv fn rollback(adb_exe: str, serial: str, mut manifest: BackupManifest, change
         if healthy {
             match update_entry(manifest.clone(), index, false) {
                 .Some(updated) => {
-                    manifest = updated
-                    match write_manifest(manifest_path.clone(), manifest.clone()) {
-                        .Ok(_) => {}
-                        .Err(_) => {}
+                    match write_manifest(manifest_path.clone(), updated.clone()) {
+                        .Ok(_) => { manifest = updated }
+                        .Err(err) => journal_failures.push("${name}: ${err.message}")
                     }
                 }
-                .None => {}
+                .None => journal_failures.push("${name}: запись пакета отсутствует в бэкапе")
             }
         } else {
             failures.push(name.clone())
         }
     }
-    if failures.len() == 0 {
-        return "Автоматический откат успешно восстановил уже изменённые пакеты.".clone()
+    let details: Vec<str> = []
+    if failures.len() == 0 && journal_failures.len() == 0 {
+        if changed.len() == 0 {
+            details.push("Пакеты устройства не изменялись; откат не потребовался.".clone())
+        } else {
+            details.push("Автоматический откат успешно восстановил уже изменённые пакеты.".clone())
+        }
+    } else if failures.len() == 0 {
+        details.push("Пакеты восстановлены, но журнал отката не обновлён.".clone())
+    } else {
+        details.push("Не удалось автоматически восстановить: ${std.text.join(failures.clone(), ", ")}. Используйте restore с созданным бэкапом.".clone())
     }
-    "Не удалось автоматически восстановить: ${std.text.join(failures, ", ")}. Используйте restore с созданным бэкапом.".clone()
+    if journal_failures.len() > 0 {
+        details.push("Не удалось записать состояние восстановления для: ${std.text.join(journal_failures.clone(), "; ")}. Записи остаются changed=true; повторите restore.".clone())
+    }
+    std.text.join(details, " ")
 }

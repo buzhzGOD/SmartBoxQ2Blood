@@ -43,8 +43,8 @@ case "$1" in
             -e) for p in com.example.ads com.example.store com.android.settings com.example.home; do grep -qx "$p" "$state_file" 2>/dev/null || echo "package:$p"; done ;;
           esac
         fi ;;
-      disable-user) pkg="$3"; pkg="${pkg#--user}"; if [ "$pkg" = "0" ]; then pkg="$4"; fi; if [ "$pkg" = "--user" ] || [ -z "$pkg" ]; then pkg="$5"; fi; echo "$pkg" >> "$state_file"; echo "Package $pkg new state: disabled-user" ;;
-      enable) pkg="$3"; pkg="${pkg#--user}"; if [ "$pkg" = "0" ]; then pkg="$4"; fi; if [ "$pkg" = "--user" ] || [ -z "$pkg" ]; then pkg="$5"; fi; grep -vx "$pkg" "$state_file" > "$state_file.tmp" 2>/dev/null; mv "$state_file.tmp" "$state_file" 2>/dev/null; echo "Package $pkg new state: enabled" ;;
+      disable-user) pkg="$3"; pkg="${pkg#--user}"; if [ "$pkg" = "0" ]; then pkg="$4"; fi; if [ "$pkg" = "--user" ] || [ -z "$pkg" ]; then pkg="$5"; fi; if [ "${FAKE_ADB_FAIL_DISABLE:-}" = "$pkg" ]; then echo "simulated disable failure for $pkg" >&2; exit 1; fi; echo "$pkg" >> "$state_file"; echo "Package $pkg new state: disabled-user" ;;
+      enable) pkg="$3"; pkg="${pkg#--user}"; if [ "$pkg" = "0" ]; then pkg="$4"; fi; if [ "$pkg" = "--user" ] || [ -z "$pkg" ]; then pkg="$5"; fi; if [ "${FAKE_ADB_BREAK_ROLLBACK_JOURNAL:-}" = "1" ]; then manifest=$(find "$FAKE_ADB_DATA_ROOT" -type f -name manifest.json -print -quit 2>/dev/null); if [ -z "$manifest" ]; then echo "no rollback manifest found" >&2; exit 1; fi; chmod u-w "$(dirname "$manifest")" || exit 1; fi; grep -vx "$pkg" "$state_file" > "$state_file.tmp" 2>/dev/null; mv "$state_file.tmp" "$state_file" 2>/dev/null; echo "Package $pkg new state: enabled" ;;
     esac ;;
   am) [ "$2" = "start" ] && echo "Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.HOME] }" ;;
   cmd) case "$2" in package) case "$3" in resolve-activity)

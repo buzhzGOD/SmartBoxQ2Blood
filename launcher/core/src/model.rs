@@ -145,6 +145,7 @@ pub enum ApplyEvent {
     PackageVerified { package: String },
     RollingBack { package: String },
     RolledBack { package: String },
+    RecoveryJournalFailed { package: String },
     RollbackFailed { package: String },
     Completed { backup_dir: String },
 }

@@ -1,0 +1,10 @@
+ACTIVITY MANAGER SERVICES (dumpsys activity services)
+  * ServiceRecord{8f62a71 u0 com.example.vpn/.VpnService}
+    intent={act=android.net.VpnService}
+    packageName=com.example.vpn
+    processName=com.example.vpn
+    permission=android.permission.BIND_VPN_SERVICE
+  * ServiceRecord{9a73b82 u0 com.example.other/.WorkerService}
+    packageName=com.example.other
+    processName=com.example.other
+    permission=android.permission.INTERNET

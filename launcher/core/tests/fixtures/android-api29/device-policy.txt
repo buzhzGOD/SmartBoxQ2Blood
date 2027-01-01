@@ -1,0 +1,9 @@
+Current Device Policy Manager state:
+  Enabled Device Admins (User 0, provisioningState: 0):
+    com.example.admin/.DeviceAdminReceiver:
+      uid=10000
+      testOnlyAdmin=false
+      policies:
+        force-lock
+
+mPasswordOwner=-1

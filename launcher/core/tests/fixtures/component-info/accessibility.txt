@@ -1,0 +1,1 @@
+ComponentInfo{com.example.access/.Service}:ComponentInfo{com.example.second/.Assist}

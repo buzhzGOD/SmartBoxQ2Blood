@@ -1,0 +1,4 @@
+Current Device Policy Manager state:
+  User 0:
+    Enabled Device Admins:
+      ComponentInfo{com.example.admin/.DeviceAdminReceiver}

@@ -204,3 +204,15 @@ test "active role parsers collect only package ids" {
     let vpns = active_vpn_services("ACTIVITY MANAGER SERVICES\n  * ServiceRecord{abc u0 com.example.vpn/.VpnService}\n    permission=android.permission.BIND_VPN_SERVICE\n")
     assert vpns.clone().contains("com.example.vpn")
 }
+
+test "active role parsers accept component info and package name variants" {
+    let accessibility = active_accessibility_services("ComponentInfo{com.example.access/.Service}:ComponentInfo{com.example.second/.Assist}")
+    assert accessibility.clone().contains("com.example.access")
+    assert accessibility.clone().contains("com.example.second")
+
+    let admins = active_device_admins("Current Device Policy Manager state:\n  User 0:\n    Enabled Device Admins:\n      ComponentInfo{com.example.admin/.DeviceAdminReceiver}\n\n")
+    assert admins.clone().contains("com.example.admin")
+
+    let vpns = active_vpn_services("ACTIVITY MANAGER SERVICES\n  * ServiceRecord{service-id u0}\n    packageName=com.example.vpn\n    permission=android.permission.BIND_VPN_SERVICE\n")
+    assert vpns.clone().contains("com.example.vpn")
+}

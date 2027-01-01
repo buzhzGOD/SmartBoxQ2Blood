@@ -149,6 +149,36 @@ if ($manifest) {
     Check 'restore nothing left' ($r.Code -eq 0 -and $r.Out -notmatch 'Verification token')
 }
 
+$rollbackRoot = Join-Path $WorkDir 'rollback-journal'
+New-Item -ItemType Directory -Path $rollbackRoot | Out-Null
+if (Test-Path -LiteralPath $statePath) { Remove-Item -LiteralPath $statePath -Force }
+$env:FAKE_ADB_HOME = 'com.example.home'
+$env:FAKE_ADB_DATA_ROOT = $rollbackRoot
+$env:FAKE_ADB_FAIL_DISABLE = 'com.example.store'
+$env:FAKE_ADB_BREAK_ROLLBACK_JOURNAL = '1'
+$r = Run @('apply', '--adb-path', $FakeAdb, '--data-root', $rollbackRoot, '--serial', 'Q2GOLDEN0001', '--profile', $Profile, '--apply', '--token', 'E031AB1C86DD')
+Check 'apply reports rollback journal failure' ($r.Code -eq 2 -and $r.Err -match 'журнал отката не обновлён' -and $r.Err -match 'changed=true')
+Check 'package restored before journal failure' (@(Get-Content -LiteralPath $statePath -ErrorAction SilentlyContinue).Count -eq 0)
+Remove-Item Env:FAKE_ADB_FAIL_DISABLE -ErrorAction SilentlyContinue
+Remove-Item Env:FAKE_ADB_BREAK_ROLLBACK_JOURNAL -ErrorAction SilentlyContinue
+$rollbackManifest = Get-ChildItem -LiteralPath $rollbackRoot -Recurse -Filter 'manifest.json' | Select-Object -First 1
+Check 'rollback intent remains retryable' ($null -ne $rollbackManifest)
+if ($rollbackManifest) {
+    $rollbackState = Get-Content -Raw -Encoding UTF8 $rollbackManifest.FullName | ConvertFrom-Json
+    $adsEntry = $rollbackState.packages | Where-Object { $_.package -eq 'com.example.ads' }
+    $storeEntry = $rollbackState.packages | Where-Object { $_.package -eq 'com.example.store' }
+    Check 'rollback journal preserves retryable intent' ($adsEntry.changed -eq $true -and $storeEntry.changed -eq $true)
+
+    $rollbackBackupDir = Split-Path -Path $rollbackManifest.FullName -Parent
+    & chmod u+w $rollbackBackupDir
+    Check 'rollback journal directory writable for retry' ($LASTEXITCODE -eq 0)
+    $r = Run @('restore', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001', '--backup', $rollbackBackupDir, '--apply', '--token', '30FE972F01FD')
+    Check 'restore retries after rollback journal failure' ($r.Code -eq 0 -and $r.Out -match 'завершено и подтверждено')
+    $rollbackState = Get-Content -Raw -Encoding UTF8 $rollbackManifest.FullName | ConvertFrom-Json
+    Check 'rollback retry clears journal' (@($rollbackState.packages | Where-Object { $_.changed }).Count -eq 0)
+}
+Remove-Item Env:FAKE_ADB_DATA_ROOT -ErrorAction SilentlyContinue
+
 $env:FAKE_ADB_HOME = 'com.android.launcher3'
 $r = Run @('diagnose', '--adb-path', $FakeAdb, '--data-root', $WorkDir, '--serial', 'Q2GOLDEN0001')
 Check 'diagnose' ($r.Code -eq 0 -and $r.Out -match 'Android: 10 \(API 29\)' -and $r.Out -match 'diagnostics')

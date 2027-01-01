@@ -64,6 +64,7 @@ struct FakeState {
     fail_disable: BTreeSet<String>,
     ignore_disable: BTreeSet<String>,
     panic_after_disable: BTreeSet<String>,
+    panic_after_enable: BTreeSet<String>,
     incomplete_accessibility_discovery: bool,
     incomplete_device_policy_discovery: bool,
     incomplete_activity_services_discovery: bool,
@@ -115,6 +116,7 @@ impl FakeState {
             fail_disable: BTreeSet::new(),
             ignore_disable: BTreeSet::new(),
             panic_after_disable: BTreeSet::new(),
+            panic_after_enable: BTreeSet::new(),
             incomplete_accessibility_discovery: false,
             incomplete_device_policy_discovery: false,
             incomplete_activity_services_discovery: false,
@@ -252,6 +254,9 @@ impl Shell for FakeShell {
                     if let Some(entry) = state.packages.get_mut(*package) {
                         entry.1 = true;
                         entry.2 = false;
+                    }
+                    if state.panic_after_enable.contains(*package) {
+                        panic!("simulated abrupt termination after package recovery");
                     }
                     (0, format!("Package {package} new state: enabled\n"))
                 }
@@ -408,6 +413,68 @@ fn snapshot_parses_active_android_roles() {
         active_vpn_services(
             "ACTIVITY MANAGER SERVICES\n  * ServiceRecord{abc u0 com.example.vpn/.VpnService}\n    packageName=com.example.vpn\n    permission=android.permission.BIND_VPN_SERVICE\n",
         ),
+        BTreeSet::from(["com.example.vpn".to_string()])
+    );
+}
+
+#[test]
+fn snapshot_parses_api25_role_fixtures() {
+    assert!(active_accessibility_services(include_str!(
+        "fixtures/android-api25/accessibility.txt"
+    ))
+    .is_empty());
+    assert_eq!(
+        active_device_admins(include_str!("fixtures/android-api25/device-policy.txt")),
+        BTreeSet::from(["com.example.admin".to_string()])
+    );
+    assert_eq!(
+        active_vpn_services(include_str!("fixtures/android-api25/activity-services.txt")),
+        BTreeSet::from(["com.example.vpn".to_string()])
+    );
+}
+
+#[test]
+fn snapshot_parses_aosp_android_10_and_14_role_fixtures() {
+    let fixtures = [
+        (
+            include_str!("fixtures/android-api29/device-policy.txt"),
+            include_str!("fixtures/android-api29/activity-services.txt"),
+        ),
+        (
+            include_str!("fixtures/android-api34/device-policy.txt"),
+            include_str!("fixtures/android-api34/activity-services.txt"),
+        ),
+    ];
+
+    for (device_policy, activity_services) in fixtures {
+        assert_eq!(
+            active_device_admins(device_policy),
+            BTreeSet::from(["com.example.admin".to_string()])
+        );
+        assert_eq!(
+            active_vpn_services(activity_services),
+            BTreeSet::from(["com.example.vpn".to_string()])
+        );
+    }
+}
+
+#[test]
+fn snapshot_parses_component_info_role_fixtures() {
+    assert_eq!(
+        active_accessibility_services(include_str!("fixtures/component-info/accessibility.txt")),
+        BTreeSet::from([
+            "com.example.access".to_string(),
+            "com.example.second".to_string()
+        ])
+    );
+    assert_eq!(
+        active_device_admins(include_str!("fixtures/component-info/device-policy.txt")),
+        BTreeSet::from(["com.example.admin".to_string()])
+    );
+    assert_eq!(
+        active_vpn_services(include_str!(
+            "fixtures/component-info/activity-services.txt"
+        )),
         BTreeSet::from(["com.example.vpn".to_string()])
     );
 }
@@ -671,7 +738,7 @@ fn apply_success_writes_manifest_after_each_package_and_is_restorable() {
 }
 
 #[test]
-fn apply_journals_recovery_intent_before_package_mutation() {
+fn apply_journals_intent_and_restore_recovers_after_interruption() {
     let data = TempData::new("apply-journal");
     let shell = FakeShell::device();
     shell
@@ -690,8 +757,53 @@ fn apply_journals_recovery_intent_before_package_mutation() {
     let manifest = load_backup_manifest(&backup.path.join("manifest.json")).unwrap();
     assert!(manifest.packages[0].changed);
     assert!(!manifest.packages[1].changed);
+    {
+        let state = shell.state.borrow();
+        assert!(!state.packages["com.example.ads"].1);
+    }
+    let recovery = preview_restore(SERIAL, &backup.path).unwrap().unwrap();
+    assert_eq!(recovery.changed_entries, vec![0]);
+    execute_restore(&shell, SERIAL, recovery, &mut |_| {}).unwrap();
     let state = shell.state.borrow();
-    assert!(!state.packages["com.example.ads"].1);
+    assert!(state.packages["com.example.ads"].1);
+    assert!(preview_restore(SERIAL, &backup.path).unwrap().is_none());
+}
+
+#[test]
+fn restore_retry_is_safe_after_interruption_between_enable_and_journal_write() {
+    let data = TempData::new("restore-interruption");
+    let shell = FakeShell::device();
+    let p = plan(&shell);
+    let backup = apply_plan(&shell, &p, data.path(), Some(&p.token), &mut |_| {}).unwrap();
+    shell
+        .state
+        .borrow_mut()
+        .panic_after_enable
+        .insert("com.example.ads".to_string());
+    let preview = preview_restore(SERIAL, &backup).unwrap().unwrap();
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = execute_restore(&shell, SERIAL, preview, &mut |_| {});
+    }));
+    assert!(result.is_err());
+    {
+        let manifest = load_backup_manifest(&backup.join("manifest.json")).unwrap();
+        assert!(manifest.packages.iter().all(|entry| entry.changed));
+        let state = shell.state.borrow();
+        assert!(state.packages["com.example.ads"].1);
+        assert!(state.packages["com.example.store"].2);
+    }
+
+    shell
+        .state
+        .borrow_mut()
+        .panic_after_enable
+        .remove("com.example.ads");
+    let retry = preview_restore(SERIAL, &backup).unwrap().unwrap();
+    execute_restore(&shell, SERIAL, retry, &mut |_| {}).unwrap();
+    assert!(preview_restore(SERIAL, &backup).unwrap().is_none());
+    let manifest = load_backup_manifest(&backup.join("manifest.json")).unwrap();
+    assert!(manifest.packages.iter().all(|entry| !entry.changed));
 }
 
 #[test]

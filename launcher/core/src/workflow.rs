@@ -464,6 +464,7 @@ pub fn apply_plan(
 
     if let Err(error) = apply_result {
         let mut rollback_failures: Vec<String> = Vec::new();
+        let mut rollback_journal_failures: Vec<(String, String)> = Vec::new();
         for package in changed.iter().rev() {
             observer(ApplyEvent::RollingBack {
                 package: package.clone(),
@@ -481,16 +482,21 @@ pub fn apply_plan(
                 _ => false,
             };
             if healthy {
-                for entry in &mut manifest.packages {
-                    if entry.package == *package {
-                        entry.changed = false;
-                        break;
+                match clear_rollback_entry_with(&manifest_path, &manifest, package, write_manifest)
+                {
+                    Ok(updated) => {
+                        manifest = updated;
+                        observer(ApplyEvent::RolledBack {
+                            package: package.clone(),
+                        });
+                    }
+                    Err(write_error) => {
+                        rollback_journal_failures.push((package.clone(), write_error.message));
+                        observer(ApplyEvent::RecoveryJournalFailed {
+                            package: package.clone(),
+                        });
                     }
                 }
-                let _ = write_manifest(&manifest_path, &manifest);
-                observer(ApplyEvent::RolledBack {
-                    package: package.clone(),
-                });
             } else {
                 rollback_failures.push(package.clone());
                 observer(ApplyEvent::RollbackFailed {
@@ -498,21 +504,62 @@ pub fn apply_plan(
                 });
             }
         }
-        let detail = if rollback_failures.is_empty() {
-            "Автоматический откат успешно восстановил уже изменённые пакеты.".to_string()
+        let mut details = Vec::new();
+        if rollback_failures.is_empty() && rollback_journal_failures.is_empty() {
+            if changed.is_empty() {
+                details.push("Пакеты устройства не изменялись; откат не потребовался.".to_string());
+            } else {
+                details.push(
+                    "Автоматический откат успешно восстановил уже изменённые пакеты.".to_string(),
+                );
+            }
+        } else if rollback_failures.is_empty() {
+            details.push("Пакеты восстановлены, но журнал отката не обновлён.".to_string());
         } else {
-            format!(
+            details.push(format!(
                 "Не удалось автоматически восстановить: {}. Используйте restore с созданным бэкапом.",
                 rollback_failures.join(", ")
-            )
-        };
-        return Err(Q2Error::policy(format!("{error} {detail}")));
+            ));
+        }
+        if !rollback_journal_failures.is_empty() {
+            details.push(format!(
+                "Не удалось записать состояние восстановления для: {}. Записи остаются changed=true; повторите restore. Ошибки: {}",
+                rollback_journal_failures
+                    .iter()
+                    .map(|(package, _)| package.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                rollback_journal_failures
+                    .iter()
+                    .map(|(package, error)| format!("{package}: {error}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        return Err(Q2Error::policy(format!("{error} {}", details.join(" "))));
     }
 
     observer(ApplyEvent::Completed {
         backup_dir: backup.display().to_string(),
     });
     Ok(backup)
+}
+
+fn clear_rollback_entry_with(
+    path: &Path,
+    manifest: &BackupManifest,
+    package: &str,
+    write: impl FnOnce(&Path, &BackupManifest) -> Result<()>,
+) -> Result<BackupManifest> {
+    let mut updated = manifest.clone();
+    let entry = updated
+        .packages
+        .iter_mut()
+        .find(|entry| entry.package == package)
+        .ok_or_else(|| Q2Error::data(format!("Пакет {package} отсутствует в бэкапе")))?;
+    entry.changed = false;
+    write(path, &updated)?;
+    Ok(updated)
 }
 
 /// Готовит восстановление: проверяет манифест и считает token по оставшимся changed.
@@ -643,4 +690,39 @@ pub fn profile_keys(raw: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clear_rollback_entry_with;
+    use crate::error::Q2Error;
+    use crate::model::{BackupEntry, BackupManifest};
+    use std::path::Path;
+
+    #[test]
+    fn rollback_entry_remains_changed_when_journal_write_fails() {
+        let manifest = BackupManifest {
+            schema_version: 1,
+            kind: "smartbox-q2-backup".to_string(),
+            created_at: "20270101T000000Z".to_string(),
+            serial: "Q2GOLDEN0001".to_string(),
+            fingerprint: "SmartBox/q2/q2:10/Q2.2026/1:user/release-keys".to_string(),
+            profile_hash: "profile-hash".to_string(),
+            current_home_package: Some("com.smartbox.home".to_string()),
+            packages: vec![BackupEntry {
+                package: "com.example.ads".to_string(),
+                original_enabled: true,
+                changed: true,
+            }],
+        };
+        let result = clear_rollback_entry_with(
+            Path::new("manifest.json"),
+            &manifest,
+            "com.example.ads",
+            |_, _| Err(Q2Error::data("simulated write failure")),
+        );
+
+        assert!(result.is_err());
+        assert!(manifest.packages[0].changed);
+    }
 }

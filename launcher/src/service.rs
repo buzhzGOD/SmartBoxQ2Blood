@@ -788,6 +788,9 @@ fn apply_event_text(event: &ApplyEvent) -> String {
         ApplyEvent::PackageVerified { package } => format!("Проверен: {package}"),
         ApplyEvent::RollingBack { package } => format!("Откат: {package}"),
         ApplyEvent::RolledBack { package } => format!("Возвращён: {package}"),
+        ApplyEvent::RecoveryJournalFailed { package } => {
+            format!("⚠ Восстановлен, но журнал отката не обновлён: {package}")
+        }
         ApplyEvent::RollbackFailed { package } => format!("✗ Откат не удался: {package}"),
         ApplyEvent::Completed { backup_dir } => format!("✓ Завершено, бэкап: {backup_dir}"),
     }
