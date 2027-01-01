@@ -720,12 +720,28 @@ fn load_icon(
     if bitmap.is_null() {
         return Ok(None);
     }
-    let canvas_class = env.find_class("android/graphics/Canvas")?;
-    let canvas = env.new_object(
+    let canvas_class = match env.find_class("android/graphics/Canvas") {
+        Ok(class) => class,
+        Err(error) => {
+            let _ = env.exception_clear();
+            let _ = env.call_method(&bitmap, "recycle", "()V", &[]);
+            let _ = env.exception_clear();
+            return Err(error);
+        }
+    };
+    let canvas = match env.new_object(
         &canvas_class,
         "(Landroid/graphics/Bitmap;)V",
         &[JValue::Object(&bitmap)],
-    )?;
+    ) {
+        Ok(canvas) => canvas,
+        Err(error) => {
+            let _ = env.exception_clear();
+            let _ = env.call_method(&bitmap, "recycle", "()V", &[]);
+            let _ = env.exception_clear();
+            return Err(error);
+        }
+    };
     let draw_result = (|| -> jni::errors::Result<()> {
         env.call_method(
             drawable,

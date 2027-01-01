@@ -354,25 +354,34 @@ pub fn apply_plan(
             observer(ApplyEvent::RollingBack {
                 package: package.clone(),
             });
-            match shell.shell(&enable_args(package), false) {
-                Ok(result) if result.returncode == 0 => {
-                    for entry in &mut manifest.packages {
-                        if entry.package == *package {
-                            entry.changed = false;
-                            break;
-                        }
+            let healthy = match shell.shell(&enable_args(package), false) {
+                Ok(result) if result.returncode == 0 => collect_snapshot(shell, &snapshot.serial)
+                    .ok()
+                    .and_then(|refreshed| {
+                        refreshed
+                            .packages
+                            .get(package)
+                            .map(|state| state.enabled && !state.disabled)
+                    })
+                    .unwrap_or(false),
+                _ => false,
+            };
+            if healthy {
+                for entry in &mut manifest.packages {
+                    if entry.package == *package {
+                        entry.changed = false;
+                        break;
                     }
-                    let _ = write_manifest(&manifest_path, &manifest);
-                    observer(ApplyEvent::RolledBack {
-                        package: package.clone(),
-                    });
                 }
-                _ => {
-                    rollback_failures.push(package.clone());
-                    observer(ApplyEvent::RollbackFailed {
-                        package: package.clone(),
-                    });
-                }
+                let _ = write_manifest(&manifest_path, &manifest);
+                observer(ApplyEvent::RolledBack {
+                    package: package.clone(),
+                });
+            } else {
+                rollback_failures.push(package.clone());
+                observer(ApplyEvent::RollbackFailed {
+                    package: package.clone(),
+                });
             }
         }
         let detail = if rollback_failures.is_empty() {
@@ -450,9 +459,11 @@ pub fn execute_restore(
                     "После восстановления {package} health check не пройден"
                 )));
             }
-            manifest.packages[index].changed = false;
+            let mut updated = manifest.clone();
+            updated.packages[index].changed = false;
+            write_manifest(&manifest_path, &updated)?;
+            manifest = updated;
             restored.push(package.clone());
-            write_manifest(&manifest_path, &manifest)?;
             observer(RestoreEvent::PackageRestored { package });
         }
         Ok(())

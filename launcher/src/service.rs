@@ -261,9 +261,9 @@ impl Worker {
         lock(&self.state).shizuku = status;
         self.load_profiles();
         self.load_backups();
+        self.pending_plan = None;
+        self.pending_restore = None;
         if status != 2 {
-            self.pending_plan = None;
-            self.pending_restore = None;
             self.snapshot = None;
             let mut state = lock(&self.state);
             state.rows.clear();
@@ -275,6 +275,11 @@ impl Worker {
             drop(state);
             self.log("Shizuku: нет доступа. Выдайте разрешение в «Q2 Сервис → Обзор».");
             return;
+        }
+        {
+            let mut state = lock(&self.state);
+            state.plan = None;
+            state.restore = None;
         }
         let serial = self.resolve_serial();
         {
@@ -312,6 +317,8 @@ impl Worker {
                     let mut state = lock(&self.state);
                     state.rows.clear();
                     state.device = None;
+                    state.plan = None;
+                    state.restore = None;
                     state.busy = None;
                 }
                 self.fail("снимок устройства", error);

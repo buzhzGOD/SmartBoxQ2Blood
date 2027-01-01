@@ -81,6 +81,12 @@ Check 'extra positional rejected' ($r.Code -eq 2 -and $r.Err -match 'extra')
 $r = Run @('apply', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001', '--profile', $Profile, '--apply=true')
 Check 'apply flag rejects value' ($r.Code -eq 2 -and $r.Err -match '--apply')
 
+$r = Run @('plan', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001', '--profile', $Profile, '--apply')
+Check 'unexpected flag rejected' ($r.Code -eq 2 -and $r.Err -match '--apply')
+
+$r = Run @('doctor', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001')
+Check 'doctor rejects serial' ($r.Code -eq 2 -and $r.Err -match '--serial')
+
 $r = Run @('plan', '--adb-path', $FakeAdb, '--serial', 'WRONG', '--profile', $Profile)
 Check 'plan unknown serial' ($r.Code -eq 2 -and $r.Err -match 'WRONG')
 Write-Host $r.Err

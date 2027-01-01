@@ -11,10 +11,9 @@ pub fn resolve_data_root(explicit: Option<str>, cwd: str) -> DataRoot needs { st
     }
     match std.sys.Env.var("SMARTBOX_Q2_DATA_ROOT") {
         .Some(value) => {
-            if std.text.trim(value.clone()).len() > 0 {
-                let v = std.text.trim(value.clone()).clone()
-                return DataRoot { path: std.path.resolve(v.clone()) catch { std.sys.IoError { .. } => v.clone() } }
-            }
+            let raw = std.text.trim(value.clone())
+            let v = if raw.len() > 0 { raw.clone() } else { ".".clone() }
+            return DataRoot { path: std.path.resolve(v.clone()) catch { std.sys.IoError { .. } => v.clone() } }
         }
         .None => {}
     }
@@ -375,18 +374,19 @@ pub fn cmd_restore(adb_path: Option<str>, serial: str, backup_dir: str, apply: b
             let suffix = restore_error_detail(restored.clone(), manifest.clone())
             return Result.Err(policy("После восстановления $name health check не пройден $suffix"))
         }
-        match update_entry(manifest.clone(), idx, false) {
-            .Some(updated) => { manifest = updated }
-            .None => {}
+        let updated_manifest = match update_entry(manifest.clone(), idx, false) {
+            .Some(updated) => updated.clone(),
+            .None => manifest.clone()
         }
-        restored.push(name.clone())
-        match write_manifest(manifest_path.clone(), manifest.clone()) {
+        match write_manifest(manifest_path.clone(), updated_manifest.clone()) {
             .Ok(_) => {}
             .Err(err) => {
                 let suffix = restore_error_detail(restored.clone(), manifest.clone())
                 return Result.Err(policy("${err.message} $suffix"))
             }
         }
+        manifest = updated_manifest
+        restored.push(name.clone())
     }
     print_out("Восстановление завершено и подтверждено.\n")
     Result.Ok(0u64)
@@ -451,7 +451,19 @@ priv fn rollback(adb_exe: str, serial: str, mut manifest: BackupManifest, change
         let index = changed.get(i) ?? 0u64
         let name = (manifest.packages.get(index) ?? BackupEntry { package: "", original_enabled: true, changed: false }).package.clone()
         let out = run_adb(adb_exe.clone(), ["-s", serial.clone(), "shell", "pm", "enable", "--user", "0", name.clone()])
+        let healthy = false
         if out.code == 0 {
+            match collect_snapshot(adb_exe.clone(), serial.clone()) {
+                .Ok(refreshed) => {
+                    match find_state(refreshed, name.clone()) {
+                        .Some(st) => healthy = !st.disabled && st.enabled,
+                        .None => healthy = false
+                    }
+                }
+                .Err(_) => healthy = false
+            }
+        }
+        if healthy {
             match update_entry(manifest.clone(), index, false) {
                 .Some(updated) => {
                     manifest = updated

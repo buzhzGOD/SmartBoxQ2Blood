@@ -107,6 +107,64 @@ priv fn require_flag(value: Option<str>, name: str) -> Result<str, Err> {
     }
 }
 
+priv fn ensure_unset(value: Option<str>, flag: str) -> Result<(), Err> {
+    match value {
+        .Some(_) => Result.Err(data("неожиданный параметр: $flag")),
+        .None => Result.Ok(())
+    }
+}
+
+priv fn ensure_flag_off(value: bool, flag: str) -> Result<(), Err> {
+    if value {
+        return Result.Err(data("неожиданный параметр: $flag"))
+    }
+    Result.Ok(())
+}
+
+priv fn validate_command_flags(command: str, f: Flags) -> Result<(), Err> {
+    if command == "doctor" || command == "devices" {
+        ensure_unset(f.serial.clone(), "--serial")?
+        ensure_unset(f.profile.clone(), "--profile")?
+        ensure_unset(f.backup.clone(), "--backup")?
+        ensure_unset(f.apk.clone(), "--apk")?
+        ensure_unset(f.token.clone(), "--token")?
+        ensure_flag_off(f.apply, "--apply")?
+    } else if command == "diagnose" {
+        ensure_unset(f.profile.clone(), "--profile")?
+        ensure_unset(f.backup.clone(), "--backup")?
+        ensure_unset(f.apk.clone(), "--apk")?
+        ensure_unset(f.token.clone(), "--token")?
+        ensure_flag_off(f.apply, "--apply")?
+    } else if command == "plan" {
+        ensure_unset(f.backup.clone(), "--backup")?
+        ensure_unset(f.apk.clone(), "--apk")?
+        ensure_unset(f.token.clone(), "--token")?
+        ensure_flag_off(f.apply, "--apply")?
+    } else if command == "apply" {
+        ensure_unset(f.backup.clone(), "--backup")?
+        ensure_unset(f.apk.clone(), "--apk")?
+    } else if command == "restore" {
+        ensure_unset(f.profile.clone(), "--profile")?
+        ensure_unset(f.apk.clone(), "--apk")?
+    } else if command == "install-launcher" {
+        ensure_unset(f.profile.clone(), "--profile")?
+        ensure_unset(f.backup.clone(), "--backup")?
+        ensure_unset(f.token.clone(), "--token")?
+    } else if command == "open-home-selector" {
+        ensure_unset(f.profile.clone(), "--profile")?
+        ensure_unset(f.backup.clone(), "--backup")?
+        ensure_unset(f.apk.clone(), "--apk")?
+        ensure_unset(f.token.clone(), "--token")?
+        ensure_flag_off(f.apply, "--apply")?
+    } else if command == "profile-validate" {
+        ensure_unset(f.backup.clone(), "--backup")?
+        ensure_unset(f.apk.clone(), "--apk")?
+        ensure_unset(f.token.clone(), "--token")?
+        ensure_flag_off(f.apply, "--apply")?
+    }
+    Result.Ok(())
+}
+
 priv fn run_command(argv: Vec<str>) -> Result<u64, Err> needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, std.sys.Stdio, std.sys.FsSys } {
     if argv.clone().len() == 0 {
         return Result.Err(data("не указана команда. Используйте: doctor, devices, diagnose, profile-validate, plan, apply, restore, install-launcher, open-home-selector"))
@@ -128,6 +186,7 @@ priv fn run_command(argv: Vec<str>) -> Result<u64, Err> needs { std.sys.Process,
     }
     if command == "profile-validate" {
         let f = parse_flags(rest.clone())?
+        validate_command_flags("profile-validate", f)?
         if f.positionals.len() > 1u64 {
             let extra = (f.positionals.get(1) ?? "").clone()
             return Result.Err(data("лишний аргумент: $extra"))
@@ -142,6 +201,7 @@ priv fn run_command(argv: Vec<str>) -> Result<u64, Err> needs { std.sys.Process,
         return cmd_profile_validate(path)
     }
     let flags = parse_flags(rest.clone())?
+    validate_command_flags(command.clone(), flags)?
     if flags.positionals.len() > 0u64 {
         let extra = (flags.positionals.get(0) ?? "").clone()
         return Result.Err(data("лишний аргумент: $extra"))
