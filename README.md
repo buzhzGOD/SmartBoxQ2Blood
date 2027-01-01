@@ -93,12 +93,6 @@ cargo test -p smartbox-q2-core -p smartbox-q2-launcher
 
 Golden-значения (`shared/golden/`): `deviceKey = 5549cf81e5cbf70f`, `profileHash = e4d93bccc97bc77832790798c57eda4aa8926e21d19d72674b882ea4c676e59d`, apply token `30FE972F01FD`, restore token после apply `30FE972F01FD`.
 
-## Ограничения
-
-- Нет реальной приставки Q2 в среде разработки: Shizuku, D-pad, Mali-400 и замеры производительности не проверялись на железе. Цифры производительности не публикуются.
-- На Q2 (Android 10 и ниже) Shizuku после перезагрузки без root нужно запускать с ПК (см. `docs/SHIZUKU_RU.md`).
-- `blood lint` в Blood 0.0.28 даёт только предупреждения/советы (в основном `needless_clone`), поэтому в CI не используется; обязательны `blood check`, `blood test`, `blood build`.
-- APK в репозиторий не коммитится (см. `.gitignore`).
 
 ## Лицензия
 
