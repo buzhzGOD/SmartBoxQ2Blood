@@ -253,9 +253,7 @@ impl Worker {
         if android_id.is_empty() {
             return "on-device".to_string();
         }
-        let serial = format!("android-{android_id}");
-        self.serial = serial.clone();
-        serial
+        format!("android-{android_id}")
     }
 
     fn refresh(&mut self) {
@@ -266,6 +264,7 @@ impl Worker {
         if status != 2 {
             self.pending_plan = None;
             self.pending_restore = None;
+            self.snapshot = None;
             let mut state = lock(&self.state);
             state.rows.clear();
             state.device = None;
@@ -308,7 +307,13 @@ impl Worker {
                 ));
             }
             Err(error) => {
-                lock(&self.state).busy = None;
+                self.snapshot = None;
+                {
+                    let mut state = lock(&self.state);
+                    state.rows.clear();
+                    state.device = None;
+                    state.busy = None;
+                }
                 self.fail("снимок устройства", error);
             }
         }
@@ -399,6 +404,14 @@ impl Worker {
         let serial = self.resolve_serial();
         match diagnose(&self.shell, &serial, &self.data_root, ADB_VERSION) {
             Ok((path, snapshot, _)) => {
+                let rows: Vec<RowView> =
+                    package_rows(&snapshot).into_iter().map(row_view).collect();
+                let view = device_view(&snapshot, &rows);
+                {
+                    let mut state = lock(&self.state);
+                    state.rows = rows;
+                    state.device = Some(view);
+                }
                 self.snapshot = Some(snapshot);
                 self.log(format!("Диагностика сохранена: {}", path.display()));
                 self.load_profiles();
@@ -476,8 +489,10 @@ impl Worker {
             let mut state = lock(&self.state);
             state.busy = Some("Построение плана".to_string());
             state.plan = None;
+            state.restore = None;
         }
         self.pending_plan = None;
+        self.pending_restore = None;
         let result = (|| {
             let serial = self.resolve_serial();
             let snapshot = smartbox_q2_core::snapshot::collect_snapshot(&self.shell, &serial)?;
@@ -537,10 +552,12 @@ impl Worker {
             lock(&self.state).plan = None;
             return;
         }
+        self.pending_restore = None;
         {
             let mut state = lock(&self.state);
             state.mutating = true;
             state.busy = Some("Обратимое отключение пакетов".to_string());
+            state.restore = None;
         }
         self.log(format!(
             "Применение плана «{}»: {} пакет(ов), код {}",
@@ -578,8 +595,28 @@ impl Worker {
     }
 
     fn preview_restore(&mut self, path: &str) {
+        let status = self.api.shizuku_status();
+        lock(&self.state).shizuku = status;
+        if status != 2 {
+            self.pending_plan = None;
+            self.pending_restore = None;
+            let mut state = lock(&self.state);
+            state.plan = None;
+            state.restore = None;
+            drop(state);
+            self.log("✗ Восстановление требует разрешения Shizuku");
+            return;
+        }
+        self.pending_plan = None;
+        {
+            let mut state = lock(&self.state);
+            state.plan = None;
+            state.busy = Some("Проверка бэкапа".to_string());
+        }
         let serial = self.resolve_serial();
-        match preview_restore(&serial, Path::new(path)) {
+        let result = preview_restore(&serial, Path::new(path));
+        lock(&self.state).busy = None;
+        match result {
             Ok(Some(preview)) => {
                 let changed = preview.changed_entries.len();
                 let entries: Vec<(String, bool)> = preview
@@ -625,10 +662,12 @@ impl Worker {
             lock(&self.state).restore = None;
             return;
         }
+        self.pending_plan = None;
         {
             let mut state = lock(&self.state);
             state.mutating = true;
             state.busy = Some("Восстановление пакетов".to_string());
+            state.plan = None;
         }
         let serial = self.resolve_serial();
         self.log(format!(

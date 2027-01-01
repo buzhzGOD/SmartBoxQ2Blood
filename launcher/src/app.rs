@@ -1148,6 +1148,7 @@ impl Q2App {
         if self.service_screen == ServiceScreen::Menu {
             self.view = View::Home;
             self.modal = Modal::None;
+            self.clean_selected.clear();
             self.seen_plan = None;
             self.seen_restore = None;
             self.service.send(Request::Cancel);
@@ -1595,9 +1596,9 @@ fn service_button(ui: &mut egui::Ui, label: &str, selected: bool, enabled: bool)
 }
 
 impl Q2App {
-    fn open_confirmation_if_needed(&mut self) {
+    fn open_confirmation_if_needed(&mut self) -> bool {
         if self.view != View::Service || self.modal != Modal::None || self.service_state.mutating {
-            return;
+            return false;
         }
         if self.service_state.plan.is_none() {
             self.seen_plan = None;
@@ -1615,7 +1616,7 @@ impl Q2App {
                     token: plan.token.clone(),
                     action: ConfirmAction::Apply,
                 };
-                return;
+                return true;
             }
         }
         if let Some(restore) = self.service_state.restore.clone() {
@@ -1628,8 +1629,10 @@ impl Q2App {
                     token: restore.token.clone(),
                     action: ConfirmAction::Restore,
                 };
+                return true;
             }
         }
+        false
     }
 
     fn draw_toast(&mut self, ctx: &egui::Context) {
@@ -1742,7 +1745,6 @@ impl eframe::App for Q2App {
 
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         if focused && !self.was_focused {
-            self.spawn_catalog(ctx);
             self.pending_refresh = true;
         }
         self.was_focused = focused;
@@ -1760,7 +1762,7 @@ impl eframe::App for Q2App {
                 self.service.send(Request::Refresh);
             }
         }
-        self.open_confirmation_if_needed();
+        let opened_confirmation = self.open_confirmation_if_needed();
 
         if self.status.value == -1 && self.view == View::Service {
             self.status.poll(&self.api, true);
@@ -1779,7 +1781,9 @@ impl eframe::App for Q2App {
 
         let modal_was_open = self.modal != Modal::None;
         if modal_was_open {
-            self.handle_modal_keys(&keys);
+            if !opened_confirmation {
+                self.handle_modal_keys(&keys);
+            }
             self.enter_down_at = None;
             self.enter_long_handled = false;
         } else if self.view == View::Service {

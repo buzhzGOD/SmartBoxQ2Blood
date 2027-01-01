@@ -27,10 +27,8 @@ pub fn collect_snapshot(adb_exe: str, serial: str) -> Result<DeviceSnapshot, Err
         ("ro.board.platform", platform.clone()),
         ("ro.product.cpu.abi", abi.clone()),
     ]
-    let current_home = match shell(adb_exe.clone(), serial.clone(), ["cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"], false) {
-        .Ok(o) => package_from_component(o.stdout.clone())
-        .Err(_) => Option<str>.None
-    }
+    let home_out = shell(adb_exe.clone(), serial.clone(), ["cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"], false)?
+    let current_home = package_from_component(home_out.stdout.clone())
     let packages_out = shell(adb_exe.clone(), serial.clone(), ["pm", "list", "packages", "-f", "--user", "0"], true)?
     let paths: Vec<(str, str)> = []
     for line in std.text.lines(packages_out.stdout.clone()) {
@@ -60,25 +58,19 @@ pub fn collect_snapshot(adb_exe: str, serial: str) -> Result<DeviceSnapshot, Err
             enabled_names.push(l[8..l.len()].clone())
         }
     }
-    let active_ime = match shell(adb_exe.clone(), serial.clone(), ["settings", "get", "secure", "default_input_method"], false) {
-        .Ok(o) => package_from_component(o.stdout.clone())
-        .Err(_) => Option<str>.None
-    }
+    let ime_out = shell(adb_exe.clone(), serial.clone(), ["settings", "get", "secure", "default_input_method"], false)?
+    let active_ime = package_from_component(ime_out.stdout.clone())
     let home_packages: Vec<str> = []
-    match shell(adb_exe.clone(), serial.clone(), ["cmd", "package", "query-activities", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"], false) {
-        .Ok(o) => {
-            for line in std.text.lines(o.stdout.clone()) {
-                match package_from_component(line.clone()) {
-                    .Some(pkg) => {
-                        if !home_packages.clone().contains(pkg.clone()) {
-                            home_packages.push(pkg.clone())
-                        }
-                    }
-                    .None => {}
+    let handlers_out = shell(adb_exe.clone(), serial.clone(), ["cmd", "package", "query-activities", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"], false)?
+    for line in std.text.lines(handlers_out.stdout.clone()) {
+        match package_from_component(line.clone()) {
+            .Some(pkg) => {
+                if !home_packages.clone().contains(pkg.clone()) {
+                    home_packages.push(pkg.clone())
                 }
             }
+            .None => {}
         }
-        .Err(_) => {}
     }
     let packages: Vec<(str, PackageState)> = []
     for entry in paths.clone() {

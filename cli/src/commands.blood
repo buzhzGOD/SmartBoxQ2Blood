@@ -116,7 +116,13 @@ pub fn cmd_diagnose(adb: Adb, root: DataRoot, serial: str) -> Result<u64, Err> n
     let fingerprint = snapshot_fingerprint(snapshot.clone())
     let dir = dev_data_dir(root, serial.clone(), fingerprint.clone(), "diagnostics")
     let stamp = date_stamp()
-    let path = std.path.join(dir, "${stamp}.json")
+    let path = std.path.join(dir.clone(), "${stamp}.json")
+    let suffix: u64 = 1
+    while path_exists(path.clone()) {
+        let next = suffix + 1u64
+        path = std.path.join(dir.clone(), "${stamp}-${next}.json")
+        suffix = next
+    }
     write_text(path.clone(), pretty_json(value.clone()))?
     let release = snapshot_property(snapshot.clone(), "ro.build.version.release")
     let sdk = snapshot_property(snapshot.clone(), "ro.build.version.sdk")
@@ -373,6 +379,7 @@ pub fn cmd_restore(adb_path: Option<str>, serial: str, backup_dir: str, apply: b
             .Some(updated) => { manifest = updated }
             .None => {}
         }
+        restored.push(name.clone())
         match write_manifest(manifest_path.clone(), manifest.clone()) {
             .Ok(_) => {}
             .Err(err) => {
@@ -380,7 +387,6 @@ pub fn cmd_restore(adb_path: Option<str>, serial: str, backup_dir: str, apply: b
                 return Result.Err(policy("${err.message} $suffix"))
             }
         }
-        restored.push(name.clone())
     }
     print_out("Восстановление завершено и подтверждено.\n")
     Result.Ok(0u64)

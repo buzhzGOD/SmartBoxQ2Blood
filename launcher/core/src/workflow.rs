@@ -55,10 +55,17 @@ pub fn build_plan(profile: &Profile, snapshot: &DeviceSnapshot) -> Result<Plan> 
 }
 
 pub fn backup_path(data_root: &Path, snapshot: &DeviceSnapshot) -> PathBuf {
-    data_root
+    let root = data_root
         .join(device_key(&snapshot.serial, snapshot.fingerprint()))
-        .join("backups")
-        .join(timestamp())
+        .join("backups");
+    let stamp = timestamp();
+    let mut path = root.join(&stamp);
+    let mut suffix = 2u32;
+    while path.exists() {
+        path = root.join(format!("{stamp}-{suffix}"));
+        suffix += 1;
+    }
+    path
 }
 
 pub fn create_backup(
@@ -266,10 +273,16 @@ pub fn diagnose(
 ) -> Result<(PathBuf, DeviceSnapshot, Value)> {
     let snapshot = collect_snapshot(shell, serial)?;
     let value = snapshot_json(&snapshot, adb_version);
-    let destination = data_root
+    let root = data_root
         .join(device_key(&snapshot.serial, snapshot.fingerprint()))
-        .join("diagnostics")
-        .join(format!("{}.json", timestamp()));
+        .join("diagnostics");
+    let stamp = timestamp();
+    let mut destination = root.join(format!("{stamp}.json"));
+    let mut suffix = 2u32;
+    while destination.exists() {
+        destination = root.join(format!("{stamp}-{suffix}.json"));
+        suffix += 1;
+    }
     write_json(&destination, &value)?;
     Ok((destination, snapshot, value))
 }
@@ -349,7 +362,7 @@ pub fn apply_plan(
                             break;
                         }
                     }
-                    write_manifest(&manifest_path, &manifest)?;
+                    let _ = write_manifest(&manifest_path, &manifest);
                     observer(ApplyEvent::RolledBack {
                         package: package.clone(),
                     });
@@ -438,8 +451,8 @@ pub fn execute_restore(
                 )));
             }
             manifest.packages[index].changed = false;
-            write_manifest(&manifest_path, &manifest)?;
             restored.push(package.clone());
+            write_manifest(&manifest_path, &manifest)?;
             observer(RestoreEvent::PackageRestored { package });
         }
         Ok(())

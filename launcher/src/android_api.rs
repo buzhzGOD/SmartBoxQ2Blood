@@ -69,15 +69,21 @@ impl AndroidApi {
         let activity = self.activity();
         // Локальные JNI-ссылки в нативном потоке не освобождаются автоматически:
         // ограничиваем кадр, иначе таблица ссылок переполняется на большом списке приложений.
-        env.with_local_frame(64, |env| fetch_apps(env, &activity))
-            .unwrap_or_default()
+        let result = env.with_local_frame(64, |env| fetch_apps(env, &activity));
+        match result {
+            Ok(apps) => apps,
+            Err(_) => {
+                let _ = env.exception_clear();
+                Vec::new()
+            }
+        }
     }
 
     pub fn load_icon(&self, package: &str, activity_class: &str) -> Option<Vec<u8>> {
         let vm = self.vm();
         let mut env = vm.attach_current_thread().ok()?;
         let activity = self.activity();
-        env.with_local_frame(32, |env| -> jni::errors::Result<Option<Vec<u8>>> {
+        let result = env.with_local_frame(32, |env| -> jni::errors::Result<Option<Vec<u8>>> {
             let package_manager = env
                 .call_method(
                     &activity,
@@ -106,19 +112,26 @@ impl AndroidApi {
                 .and_then(|value| value.l())
             {
                 Ok(drawable) if !drawable.is_null() => drawable,
-                _ => env
-                    .call_method(
+                _ => {
+                    let _ = env.exception_clear();
+                    env.call_method(
                         &package_manager,
                         "getApplicationIcon",
                         "(Ljava/lang/String;)Landroid/graphics/drawable/Drawable;",
                         &[JValue::Object(&package_string)],
                     )?
-                    .l()?,
+                    .l()?
+                }
             };
-            Ok(load_icon(env, &drawable, ICON_SIZE))
-        })
-        .ok()
-        .flatten()
+            load_icon(env, &drawable, ICON_SIZE)
+        });
+        match result {
+            Ok(icon) => icon,
+            Err(_) => {
+                let _ = env.exception_clear();
+                None
+            }
+        }
     }
 
     pub fn load_pref(&self, key: &str) -> String {
@@ -154,7 +167,13 @@ impl AndroidApi {
             let text = env.get_string(&value)?;
             Ok(text.into())
         });
-        result.unwrap_or_default()
+        match result {
+            Ok(value) => value,
+            Err(_) => {
+                let _ = env.exception_clear();
+                String::new()
+            }
+        }
     }
 
     pub fn save_pref(&self, key: &str, value: &str) {
@@ -163,7 +182,7 @@ impl AndroidApi {
             return;
         };
         let activity = self.activity();
-        let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+        let result = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
             let name = env.new_string("launcher")?;
             let prefs = env
                 .call_method(
@@ -192,6 +211,7 @@ impl AndroidApi {
             env.call_method(&editor, "apply", "()V", &[])?;
             Ok(())
         });
+        let _ = jni_clear_on_error(&mut env, result);
     }
 
     pub fn launch_app(&self, package: &str, activity_class: &str) -> bool {
@@ -200,7 +220,7 @@ impl AndroidApi {
             return false;
         };
         let activity = self.activity();
-        env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+        let result = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
             let intent = env.new_object("android/content/Intent", "()V", &[])?;
             let package_string = env.new_string(package)?;
             let class_string = env.new_string(activity_class)?;
@@ -228,8 +248,8 @@ impl AndroidApi {
                 &[JValue::Object(&intent)],
             )?;
             Ok(())
-        })
-        .is_ok()
+        });
+        jni_clear_on_error(&mut env, result).is_some()
     }
 
     fn start_action(&self, action: &str) -> bool {
@@ -238,7 +258,7 @@ impl AndroidApi {
             return false;
         };
         let activity = self.activity();
-        env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+        let result = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
             let action_string = env.new_string(action)?;
             let intent = env.new_object(
                 "android/content/Intent",
@@ -258,8 +278,8 @@ impl AndroidApi {
                 &[JValue::Object(&intent)],
             )?;
             Ok(())
-        })
-        .is_ok()
+        });
+        jni_clear_on_error(&mut env, result).is_some()
     }
 
     pub fn open_settings(&self) -> bool {
@@ -289,7 +309,7 @@ impl AndroidApi {
             return false;
         };
         let activity = self.activity();
-        env.with_local_frame(24, |env| -> jni::errors::Result<()> {
+        let result = env.with_local_frame(24, |env| -> jni::errors::Result<()> {
             let action = env.new_string("android.settings.APPLICATION_DETAILS_SETTINGS")?;
             let intent = env.new_object(
                 "android/content/Intent",
@@ -324,8 +344,8 @@ impl AndroidApi {
                 &[JValue::Object(&intent)],
             )?;
             Ok(())
-        })
-        .is_ok()
+        });
+        jni_clear_on_error(&mut env, result).is_some()
     }
 
     /// Пытается открыть системный запрос роли HOME (Android 10+), иначе — настройки Home.
@@ -335,52 +355,51 @@ impl AndroidApi {
             return false;
         };
         let activity = self.activity();
-        let opened = env
-            .with_local_frame(16, |env| -> jni::errors::Result<()> {
-                let service = env.new_string("role")?;
-                let manager = env
-                    .call_method(
-                        &activity,
-                        "getSystemService",
-                        "(Ljava/lang/String;)Ljava/lang/Object;",
-                        &[JValue::Object(&service)],
-                    )?
-                    .l()?;
-                if manager.is_null() {
-                    return Err(jni::errors::Error::NullPtr("RoleManager"));
-                }
-                let home_role = env.new_string("android.app.role.HOME")?;
-                let available = env
-                    .call_method(
-                        &manager,
-                        "isRoleAvailable",
-                        "(Ljava/lang/String;)Z",
-                        &[JValue::Object(&home_role)],
-                    )?
-                    .z()?;
-                if !available {
-                    return Err(jni::errors::Error::NullPtr("role unavailable"));
-                }
-                let request = env
-                    .call_method(
-                        &manager,
-                        "createRequestRoleIntent",
-                        "(Ljava/lang/String;)Landroid/content/Intent;",
-                        &[JValue::Object(&home_role)],
-                    )?
-                    .l()?;
-                if request.is_null() {
-                    return Err(jni::errors::Error::NullPtr("role intent"));
-                }
-                env.call_method(
+        let role_result = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+            let service = env.new_string("role")?;
+            let manager = env
+                .call_method(
                     &activity,
-                    "startActivity",
-                    "(Landroid/content/Intent;)V",
-                    &[JValue::Object(&request)],
-                )?;
-                Ok(())
-            })
-            .is_ok();
+                    "getSystemService",
+                    "(Ljava/lang/String;)Ljava/lang/Object;",
+                    &[JValue::Object(&service)],
+                )?
+                .l()?;
+            if manager.is_null() {
+                return Err(jni::errors::Error::NullPtr("RoleManager"));
+            }
+            let home_role = env.new_string("android.app.role.HOME")?;
+            let available = env
+                .call_method(
+                    &manager,
+                    "isRoleAvailable",
+                    "(Ljava/lang/String;)Z",
+                    &[JValue::Object(&home_role)],
+                )?
+                .z()?;
+            if !available {
+                return Err(jni::errors::Error::NullPtr("role unavailable"));
+            }
+            let request = env
+                .call_method(
+                    &manager,
+                    "createRequestRoleIntent",
+                    "(Ljava/lang/String;)Landroid/content/Intent;",
+                    &[JValue::Object(&home_role)],
+                )?
+                .l()?;
+            if request.is_null() {
+                return Err(jni::errors::Error::NullPtr("role intent"));
+            }
+            env.call_method(
+                &activity,
+                "startActivity",
+                "(Landroid/content/Intent;)V",
+                &[JValue::Object(&request)],
+            )?;
+            Ok(())
+        });
+        let opened = jni_clear_on_error(&mut env, role_result).is_some();
         opened || self.open_home_settings()
     }
 
@@ -391,7 +410,7 @@ impl AndroidApi {
             return;
         };
         let activity = self.activity();
-        let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+        let result = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
             let text = env.new_string(message)?;
             let toast = env
                 .call_static_method(
@@ -408,6 +427,7 @@ impl AndroidApi {
             env.call_method(&toast, "show", "()V", &[])?;
             Ok(())
         });
+        let _ = jni_clear_on_error(&mut env, result);
     }
 
     /// Best-effort JNI calls to `ShizukuBridge`: status returns 0 without the Java
@@ -455,34 +475,36 @@ impl AndroidApi {
     pub fn shizuku_exec(&self, args: &[&str], timeout_ms: i64) -> Result<ExecOutput, String> {
         let vm = self.vm();
         let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-        let raw = env
-            .with_local_frame(16, |env| -> jni::errors::Result<String> {
-                let empty = env.new_string("")?;
-                let array = env.new_object_array(
-                    args.len() as jint,
-                    "java/lang/String",
-                    JObject::from(empty),
-                )?;
-                for (index, arg) in args.iter().enumerate() {
-                    let value = env.new_string(*arg)?;
-                    env.set_object_array_element(&array, index as jint, &value)?;
-                }
-                let result = env
-                    .call_static_method(
-                        BRIDGE_CLASS,
-                        "exec",
-                        "([Ljava/lang/String;J)Ljava/lang/String;",
-                        &[JValue::Object(&array), JValue::Long(timeout_ms)],
-                    )?
-                    .l()?;
-                if result.is_null() {
-                    return Err(jni::errors::Error::NullPtr("ShizukuBridge.exec"));
-                }
-                let string = JString::from(result);
-                let value = env.get_string(&string)?;
-                Ok(String::from(value))
-            })
-            .map_err(|e| e.to_string())?;
+        let raw_result = env.with_local_frame(16, |env| -> jni::errors::Result<String> {
+            let empty = env.new_string("")?;
+            let array =
+                env.new_object_array(args.len() as jint, "java/lang/String", JObject::from(empty))?;
+            for (index, arg) in args.iter().enumerate() {
+                let value = env.new_string(*arg)?;
+                env.set_object_array_element(&array, index as jint, &value)?;
+            }
+            let result = env
+                .call_static_method(
+                    BRIDGE_CLASS,
+                    "exec",
+                    "([Ljava/lang/String;J)Ljava/lang/String;",
+                    &[JValue::Object(&array), JValue::Long(timeout_ms)],
+                )?
+                .l()?;
+            if result.is_null() {
+                return Err(jni::errors::Error::NullPtr("ShizukuBridge.exec"));
+            }
+            let string = JString::from(result);
+            let value = env.get_string(&string)?;
+            Ok(String::from(value))
+        });
+        let raw = match raw_result {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = env.exception_clear();
+                return Err(error.to_string());
+            }
+        };
         let mut lines = raw.splitn(3, '\n');
         let code: i32 = lines
             .next()
@@ -504,12 +526,28 @@ impl AndroidApi {
     }
 }
 
+fn jni_clear_on_error<T>(env: &mut JNIEnv<'_>, result: jni::errors::Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(_) => {
+            let _ = env.exception_clear();
+            None
+        }
+    }
+}
+
 fn jstring_to_rust(env: &mut JNIEnv<'_>, object: &JObject<'_>) -> Option<String> {
     if object.is_null() {
         return None;
     }
     let string = <&JString>::from(object);
-    env.get_string(&string).ok().map(Into::into)
+    match env.get_string(string) {
+        Ok(value) => Some(value.into()),
+        Err(_) => {
+            let _ = env.exception_clear();
+            None
+        }
+    }
 }
 
 fn fetch_apps(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> jni::errors::Result<Vec<AppEntry>> {
@@ -568,39 +606,65 @@ fn fetch_apps(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> jni::errors::Resu
                     if activity_info.is_null() {
                         return Ok(None);
                     }
-                    let package = match env
-                        .get_field(&activity_info, "packageName", "Ljava/lang/String;")?
-                        .l()
-                        .ok()
-                        .and_then(|value| jstring_to_rust(env, &value))
-                    {
+                    let raw_field =
+                        env.get_field(&activity_info, "packageName", "Ljava/lang/String;");
+                    let package_field = jni_clear_on_error(env, raw_field);
+                    let package_obj = match package_field.map(|value| value.l()) {
+                        Some(Ok(value)) => Some(value),
+                        Some(Err(_)) => {
+                            let _ = env.exception_clear();
+                            None
+                        }
+                        None => None,
+                    };
+                    let package = match package_obj.and_then(|value| jstring_to_rust(env, &value)) {
                         Some(package) if package != SELF_PACKAGE => package,
                         _ => return Ok(None),
                     };
                     if apps.contains_key(&package) {
                         return Ok(None);
                     }
-                    let class_name = env
-                        .get_field(&activity_info, "name", "Ljava/lang/String;")?
-                        .l()
-                        .ok()
+                    let raw_name = env.get_field(&activity_info, "name", "Ljava/lang/String;");
+                    let name_field = jni_clear_on_error(env, raw_name);
+                    let name_obj = match name_field.map(|value| value.l()) {
+                        Some(Ok(value)) => Some(value),
+                        Some(Err(_)) => {
+                            let _ = env.exception_clear();
+                            None
+                        }
+                        None => None,
+                    };
+                    let class_name = name_obj
                         .and_then(|value| jstring_to_rust(env, &value))
                         .unwrap_or_default();
-                    let label = env
-                        .call_method(
-                            &resolve,
-                            "loadLabel",
-                            "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;",
-                            &[JValue::Object(&package_manager)],
-                        )
-                        .ok()
-                        .and_then(|value| value.l().ok())
-                        .and_then(|label| {
-                            env.call_method(&label, "toString", "()Ljava/lang/String;", &[])
-                                .ok()
-                                .and_then(|value| value.l().ok())
-                                .and_then(|value| jstring_to_rust(env, &value))
-                        })
+                    let raw_label = env.call_method(
+                        &resolve,
+                        "loadLabel",
+                        "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;",
+                        &[JValue::Object(&package_manager)],
+                    );
+                    let label_value = jni_clear_on_error(env, raw_label);
+                    let label_char = match label_value.map(|value| value.l()) {
+                        Some(Ok(value)) => Some(value),
+                        Some(Err(_)) => {
+                            let _ = env.exception_clear();
+                            None
+                        }
+                        None => None,
+                    };
+                    let label_string = label_char.and_then(|label| {
+                        let raw = env.call_method(&label, "toString", "()Ljava/lang/String;", &[]);
+                        jni_clear_on_error(env, raw)
+                    });
+                    let label_obj = label_string.and_then(|value| match value.l() {
+                        Ok(object) => Some(object),
+                        Err(_) => {
+                            let _ = env.exception_clear();
+                            None
+                        }
+                    });
+                    let label = label_obj
+                        .and_then(|value| jstring_to_rust(env, &value))
                         .filter(|label| !label.trim().is_empty())
                         .unwrap_or_else(|| package.clone());
                     Ok(Some(AppEntry {
@@ -621,22 +685,26 @@ fn fetch_apps(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> jni::errors::Resu
 }
 
 /// Рисует Drawable в ARGB_8888 Bitmap и копирует пиксели в прямой RGBA-буфер.
-fn load_icon(env: &mut JNIEnv<'_>, drawable: &JObject<'_>, size: usize) -> Option<Vec<u8>> {
+fn load_icon(
+    env: &mut JNIEnv<'_>,
+    drawable: &JObject<'_>,
+    size: usize,
+) -> jni::errors::Result<Option<Vec<u8>>> {
     if drawable.is_null() {
-        return None;
+        return Ok(None);
     }
-    let size_i = jint::try_from(size).ok()?;
-    let bitmap_class = env.find_class("android/graphics/Bitmap").ok()?;
-    let config_class = env.find_class("android/graphics/Bitmap$Config").ok()?;
+    let Ok(size_i) = jint::try_from(size) else {
+        return Ok(None);
+    };
+    let bitmap_class = env.find_class("android/graphics/Bitmap")?;
+    let config_class = env.find_class("android/graphics/Bitmap$Config")?;
     let config = env
         .get_static_field(
             &config_class,
             "ARGB_8888",
             "Landroid/graphics/Bitmap$Config;",
-        )
-        .ok()?
-        .l()
-        .ok()?;
+        )?
+        .l()?;
     let bitmap = env
         .call_static_method(
             &bitmap_class,
@@ -647,21 +715,17 @@ fn load_icon(env: &mut JNIEnv<'_>, drawable: &JObject<'_>, size: usize) -> Optio
                 JValue::Int(size_i),
                 JValue::Object(&config),
             ],
-        )
-        .ok()?
-        .l()
-        .ok()?;
+        )?
+        .l()?;
     if bitmap.is_null() {
-        return None;
+        return Ok(None);
     }
-    let canvas_class = env.find_class("android/graphics/Canvas").ok()?;
-    let canvas = env
-        .new_object(
-            &canvas_class,
-            "(Landroid/graphics/Bitmap;)V",
-            &[JValue::Object(&bitmap)],
-        )
-        .ok()?;
+    let canvas_class = env.find_class("android/graphics/Canvas")?;
+    let canvas = env.new_object(
+        &canvas_class,
+        "(Landroid/graphics/Bitmap;)V",
+        &[JValue::Object(&bitmap)],
+    )?;
     let draw_result = (|| -> jni::errors::Result<()> {
         env.call_method(
             drawable,
@@ -682,12 +746,21 @@ fn load_icon(env: &mut JNIEnv<'_>, drawable: &JObject<'_>, size: usize) -> Optio
         )?;
         Ok(())
     })();
-    if draw_result.is_err() {
+    if let Err(error) = draw_result {
+        let _ = env.exception_clear();
         let _ = env.call_method(&bitmap, "recycle", "()V", &[]);
-        return None;
+        let _ = env.exception_clear();
+        return Err(error);
     }
 
-    let byte_count = size.checked_mul(size)?.checked_mul(4)?;
+    let Some(byte_count) = size
+        .checked_mul(size)
+        .and_then(|value| value.checked_mul(4))
+    else {
+        let _ = env.call_method(&bitmap, "recycle", "()V", &[]);
+        let _ = env.exception_clear();
+        return Ok(None);
+    };
     let mut rgba = vec![0_u8; byte_count];
     let copied = (|| -> jni::errors::Result<()> {
         // SAFETY: буфер живёт до конца вызова и не покидает эту функцию.
@@ -700,7 +773,11 @@ fn load_icon(env: &mut JNIEnv<'_>, drawable: &JObject<'_>, size: usize) -> Optio
         )?;
         Ok(())
     })();
+    let _ = env.exception_clear();
     let _ = env.call_method(&bitmap, "recycle", "()V", &[]);
-    copied.ok()?;
-    Some(rgba)
+    let _ = env.exception_clear();
+    match copied {
+        Ok(()) => Ok(Some(rgba)),
+        Err(error) => Err(error),
+    }
 }

@@ -63,6 +63,7 @@ pub fn clamp_index(index: usize, len: usize) -> usize {
 }
 
 /// Какие пакеты из ряда нужно запросить для загрузки иконок: выбранный и соседи.
+#[allow(clippy::reversed_empty_ranges)]
 pub fn icon_request_window(
     len: usize,
     selected: usize,

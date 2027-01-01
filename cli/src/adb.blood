@@ -20,7 +20,7 @@ pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
     let meta = std.sys.Fs.stat(path) catch {
         std.sys.IoError { .. } => return false
     }
-    meta.len > 0u64
+    meta.kind == std.sys.FileKind.File && meta.len > 0u64
 }
 
 pub fn resolve_adb(explicit: Option<str>) -> Result<Adb, Err> needs { std.sys.Fs, std.sys.Env } {
