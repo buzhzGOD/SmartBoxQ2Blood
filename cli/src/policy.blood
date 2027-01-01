@@ -98,6 +98,15 @@ pub fn protection_reason(fact: PackageFact) -> Option<str> {
     if fact.is_active_ime {
         return Option.Some("пакет является активной экранной клавиатурой")
     }
+    if fact.is_active_accessibility_service {
+        return Option.Some("пакет является активной службой специальных возможностей")
+    }
+    if fact.is_active_device_admin {
+        return Option.Some("пакет является активным администратором устройства")
+    }
+    if fact.is_active_vpn_service {
+        return Option.Some("пакет предоставляет активную VPN-службу")
+    }
     let user_app = false
     match fact.apk_path {
         .Some(path) => {
@@ -143,6 +152,9 @@ test "protection rules" {
         is_home_handler: false,
         is_current_home: false,
         is_active_ime: false,
+        is_active_accessibility_service: false,
+        is_active_device_admin: false,
+        is_active_vpn_service: false,
         enabled: true,
     }
     assert protection_reason(fact.clone()) is .None
@@ -153,6 +165,9 @@ test "protection rules" {
         is_home_handler: false,
         is_current_home: false,
         is_active_ime: false,
+        is_active_accessibility_service: false,
+        is_active_device_admin: false,
+        is_active_vpn_service: false,
         enabled: true,
     }
     assert protection_reason(sys) is .Some(_)
@@ -162,7 +177,49 @@ test "protection rules" {
         is_home_handler: false,
         is_current_home: false,
         is_active_ime: false,
+        is_active_accessibility_service: false,
+        is_active_device_admin: false,
+        is_active_vpn_service: false,
         enabled: true,
     }
     assert protection_reason(wifi) is .Some(_)
+
+    let accessibility = PackageFact {
+        name: "com.example.accessibility",
+        apk_path: Option.Some("/data/app/x/base.apk"),
+        is_home_handler: false,
+        is_current_home: false,
+        is_active_ime: false,
+        is_active_accessibility_service: true,
+        is_active_device_admin: false,
+        is_active_vpn_service: false,
+        enabled: true,
+    }
+    assert protection_reason(accessibility) is .Some(_)
+
+    let device_admin = PackageFact {
+        name: "com.example.admin",
+        apk_path: Option.Some("/data/app/x/base.apk"),
+        is_home_handler: false,
+        is_current_home: false,
+        is_active_ime: false,
+        is_active_accessibility_service: false,
+        is_active_device_admin: true,
+        is_active_vpn_service: false,
+        enabled: true,
+    }
+    assert protection_reason(device_admin) is .Some(_)
+
+    let vpn = PackageFact {
+        name: "com.example.vpn",
+        apk_path: Option.Some("/data/app/x/base.apk"),
+        is_home_handler: false,
+        is_current_home: false,
+        is_active_ime: false,
+        is_active_accessibility_service: false,
+        is_active_device_admin: false,
+        is_active_vpn_service: true,
+        enabled: true,
+    }
+    assert protection_reason(vpn) is .Some(_)
 }

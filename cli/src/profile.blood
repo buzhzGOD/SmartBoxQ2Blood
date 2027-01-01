@@ -113,7 +113,11 @@ pub fn parse_profile(raw: std.json.Value) -> Result<Profile, Err> {
     }
     let constraints_raw = raw.get("targetConstraints") ?? std.json.Value.Null
     if !std.json.Value.is_object(constraints_raw.clone()) || object_keys(constraints_raw.clone()).len() == 0 {
-        return Result.Err(data("targetConstraints должен точно привязывать профиль к диагностированному устройству"))
+        return Result.Err(data("targetConstraints должен содержать fingerprint устройства"))
+    }
+    match non_empty_string(constraints_raw.get("fingerprint") ?? std.json.Value.Null) {
+        .Some(_) => {}
+        .None => return Result.Err(data("targetConstraints.fingerprint должен быть непустой строкой"))
     }
     let constraint_keys = sorted_keys(constraints_raw.clone())
     let unsupported: Vec<str> = []
@@ -285,8 +289,12 @@ pub fn build_plan(profile: Profile, snapshot: DeviceSnapshot) -> Result<Plan, Er
     if snapshot.home_packages.clone().len() == 0 {
         return Result.Err(policy("не удалось надёжно определить обработчик Home; изменения заблокированы"))
     }
+    if !snapshot.role_discovery_complete {
+        return Result.Err(policy("Не удалось надёжно определить активные системные роли; изменения заблокированы"))
+    }
     let hash = sha256_of_value(profile.raw.clone())
-    let token = verification_token(snapshot.serial.clone(), hash.clone(), facts.clone().len())
+    let state_hash = plan_state_hash(snapshot.clone(), facts.clone())?
+    let token = plan_confirmation_token(snapshot.serial.clone(), hash.clone(), state_hash)
     let items: Vec<PlanItem> = []
     for fact in facts.clone() {
         items.push(PlanItem { name: fact.name.clone(), apk_path: fact.apk_path.clone() })
@@ -298,5 +306,37 @@ pub fn build_plan(profile: Profile, snapshot: DeviceSnapshot) -> Result<Plan, Er
         token: token,
         items: items,
     })
+}
+
+test "profile requires a non-empty device fingerprint" {
+    let without_fingerprint = std.json.Value.parse("{\"schemaVersion\":1,\"profileId\":\"test\",\"targetConstraints\":{\"model\":\"Q2\"},\"operation\":\"disable-user\",\"userId\":0,\"packages\":[{\"package\":\"com.example.app\",\"rationale\":\"test\",\"riskLevel\":\"medium\"}]}") catch {
+        std.json.Bad { .. } => std.json.Value.Null
+    }
+    let rejected_missing = false
+    match parse_profile(without_fingerprint) {
+        .Ok(_) => {}
+        .Err(_) => rejected_missing = true
+    }
+    assert rejected_missing
+
+    let empty_fingerprint = std.json.Value.parse("{\"schemaVersion\":1,\"profileId\":\"test\",\"targetConstraints\":{\"fingerprint\":\" \"},\"operation\":\"disable-user\",\"userId\":0,\"packages\":[{\"package\":\"com.example.app\",\"rationale\":\"test\",\"riskLevel\":\"medium\"}]}") catch {
+        std.json.Bad { .. } => std.json.Value.Null
+    }
+    let rejected_empty = false
+    match parse_profile(empty_fingerprint) {
+        .Ok(_) => {}
+        .Err(_) => rejected_empty = true
+    }
+    assert rejected_empty
+
+    let valid = std.json.Value.parse("{\"schemaVersion\":1,\"profileId\":\"test\",\"targetConstraints\":{\"fingerprint\":\"vendor/device/build\"},\"operation\":\"disable-user\",\"userId\":0,\"packages\":[{\"package\":\"com.example.app\",\"rationale\":\"test\",\"riskLevel\":\"medium\"}]}") catch {
+        std.json.Bad { .. } => std.json.Value.Null
+    }
+    let accepted = false
+    match parse_profile(valid) {
+        .Ok(_) => accepted = true
+        .Err(_) => {}
+    }
+    assert accepted
 }
 

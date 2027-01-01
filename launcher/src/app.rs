@@ -1161,25 +1161,25 @@ impl Q2App {
     fn service_menu_action(&mut self, index: usize) {
         match index {
             0 => {
-                self.service_screen = ServiceScreen::Overview;
-                self.service_index = 0;
-                self.status.poll(&self.api, true);
-                if self.status.value == 2 {
-                    self.service.send(Request::Refresh);
-                }
-            }
-            1 => {
                 self.service_screen = ServiceScreen::Clean;
                 self.service_index = 0;
                 self.clean_offset = 0;
+            }
+            1 => {
+                self.service_screen = ServiceScreen::Restore;
+                self.service_index = 0;
             }
             2 => {
                 self.service_screen = ServiceScreen::Profiles;
                 self.service_index = 0;
             }
             3 => {
-                self.service_screen = ServiceScreen::Restore;
+                self.service_screen = ServiceScreen::Overview;
                 self.service_index = 0;
+                self.status.poll(&self.api, true);
+                if self.status.value == 2 {
+                    self.service.send(Request::Refresh);
+                }
             }
             4 => {
                 self.service_screen = ServiceScreen::Log;
@@ -1282,7 +1282,7 @@ impl Q2App {
             let packages: Vec<String> = self.clean_selected.iter().cloned().collect();
             self.service.send(Request::CreateProfile { packages });
             self.clean_selected.clear();
-            self.show_toast("Создаю профиль…");
+            self.show_toast("Сохраняю профиль и строю план…");
             return;
         }
         let rows: Vec<String> = self
@@ -1385,13 +1385,44 @@ impl Q2App {
                 ui.add_space(10.0);
                 match screen {
                     ServiceScreen::Menu => {
+                        if let Some(device) = &state.device {
+                            info_line(
+                                ui,
+                                &format!(
+                                    "{} {} · Android {} · Home: {}",
+                                    device.manufacturer, device.model, device.android, device.current_home
+                                ),
+                            );
+                        } else {
+                            info_line(ui, "Подключите Shizuku и обновите снимок на экране «Обзор».");
+                        }
+                        let selectable = state
+                            .rows
+                            .iter()
+                            .filter(|row| row.enabled && row.blocked.is_none())
+                            .count();
+                        let restore_packages: usize =
+                            state.backups.iter().map(|backup| backup.remaining).sum();
+                        let restore_backups = state
+                            .backups
+                            .iter()
+                            .filter(|backup| backup.remaining > 0)
+                            .count();
+                        let clean_label = format!("Очистить приложения · доступно {selectable}");
+                        let restore_label = if restore_packages == 0 {
+                            "Восстановить · нет ожидающих пакетов".to_string()
+                        } else {
+                            format!(
+                                "Восстановить · {restore_packages} пакетов в {restore_backups} бэкапах"
+                            )
+                        };
                         let items = [
-                            "Обзор",
-                            "Очистка",
-                            "Профили",
-                            "Восстановление",
-                            "Журнал",
-                            "Назад",
+                            clean_label,
+                            restore_label,
+                            "Профили".to_string(),
+                            "Обзор и подключение".to_string(),
+                            "Журнал".to_string(),
+                            "Назад".to_string(),
                         ];
                         for (index, label) in items.iter().enumerate() {
                             if service_button(ui, label, menu_index == index, true) {
@@ -1435,8 +1466,12 @@ impl Q2App {
                         if state.rows.is_empty() {
                             info_line(ui, "Снимок ещё не загружен: экран «Обзор» → «Обновить снимок».");
                         }
+                        info_line(ui, "Показываются приложения устройства. Название не означает, что пакет безопасно отключать; ручной профиль будет помечен средним риском.");
                         info_line(ui, &format!("Отмечено: {} из {} доступных пакетов. Enter — отметить/снять.", clean_selected.len(), rows.len()));
-                        let title = format!("Создать профиль из выбранных ({})", clean_selected.len());
+                        let title = format!(
+                            "Сохранить профиль и проверить план ({})",
+                            clean_selected.len()
+                        );
                         if service_button(ui, &title, service_index == 0, !clean_selected.is_empty()) {
                             action = ServiceUiAction::Clean(0);
                         }
@@ -1457,8 +1492,15 @@ impl Q2App {
                         for (offset, row) in rows[start..end].iter().enumerate() {
                             let index = start + offset;
                             let mark = if clean_selected.contains(&row.name) { "☑" } else { "☐" };
-                            let label = format!("{mark} {}", row.name);
-                            if service_button(ui, &label, service_index == index + 1, true) {
+                            let app_label = self
+                                .apps
+                                .iter()
+                                .find(|app| app.package == row.name)
+                                .map(|app| app.label.as_str())
+                                .filter(|label| *label != row.name)
+                                .map(|label| format!("{mark} {label}\n{}", row.name))
+                                .unwrap_or_else(|| format!("{mark} {}", row.name));
+                            if service_button(ui, &app_label, service_index == index + 1, true) {
                                 action = ServiceUiAction::Clean(index + 1);
                             }
                         }
@@ -1488,8 +1530,11 @@ impl Q2App {
                         }
                     }
                     ServiceScreen::Restore => {
-                        if state.backups.is_empty() {
+                        if state.backups.is_empty() && state.backup_issues.is_empty() {
                             info_line(ui, "Бэкапов пока нет: они создаются автоматически перед каждым отключением.");
+                        }
+                        for issue in &state.backup_issues {
+                            info_line(ui, &format!("Не удалось прочитать бэкап: {issue}"));
                         }
                         for (index, backup) in state.backups.iter().enumerate() {
                             let label = format!(
@@ -1612,7 +1657,7 @@ impl Q2App {
                 self.modal = Modal::Confirm {
                     selected: 0,
                     title: "Подтвердите обратимое отключение".to_string(),
-                    message: plan_message(&plan),
+                    message: plan_message(&plan, &self.apps),
                     token: plan.token.clone(),
                     action: ConfirmAction::Apply,
                 };
@@ -1625,7 +1670,7 @@ impl Q2App {
                 self.modal = Modal::Confirm {
                     selected: 0,
                     title: "Подтвердите восстановление".to_string(),
-                    message: restore_message(&restore),
+                    message: restore_message(&restore, &self.apps),
                     token: restore.token.clone(),
                     action: ConfirmAction::Restore,
                 };
@@ -1662,25 +1707,40 @@ impl Q2App {
     }
 }
 
-fn plan_message(plan: &PlanView) -> String {
+fn app_title(apps: &[AppEntry], package: &str) -> String {
+    apps.iter()
+        .find(|app| app.package == package)
+        .map(|app| app.label.as_str())
+        .filter(|label| *label != package)
+        .map(|label| format!("{label} ({package})"))
+        .unwrap_or_else(|| package.to_string())
+}
+
+fn risk_label(risk: &str) -> &str {
+    match risk {
+        "low" => "низкий",
+        "medium" => "средний",
+        _ => "не указан",
+    }
+}
+
+fn plan_message(plan: &PlanView, apps: &[AppEntry]) -> String {
     let mut lines = vec![
         format!("Профиль: {} ({})", plan.profile_name, plan.profile_id),
         format!("Будет обратимо отключено пакетов: {}", plan.items.len()),
         String::new(),
     ];
-    for (package, rationale, risk) in plan.items.iter().take(16) {
+    for (package, rationale, risk) in &plan.items {
         let tail = if rationale.trim().is_empty() {
-            String::new()
+            format!(" — риск: {}", risk_label(risk))
         } else {
-            format!(" — {rationale} (риск: {risk})")
+            format!(" — {rationale} (риск: {})", risk_label(risk))
         };
-        lines.push(format!("• {package}{tail}"));
-    }
-    if plan.items.len() > 16 {
-        lines.push(format!("… и ещё {}", plan.items.len() - 16));
+        lines.push(format!("• {}{tail}", app_title(apps, package)));
     }
     lines.push(String::new());
     lines.push(format!("Код подтверждения: {}", plan.token));
+    lines.push("Уровень риска задан автором профиля и сам по себе не подтверждает совместимость с прошивкой.".to_string());
     lines.push(
         "Перед изменениями создаётся бэкап; при ошибке выполняется автоматический откат."
             .to_string(),
@@ -1688,19 +1748,22 @@ fn plan_message(plan: &PlanView) -> String {
     lines.join("\n")
 }
 
-fn restore_message(restore: &RestoreView) -> String {
+fn restore_message(restore: &RestoreView, apps: &[AppEntry]) -> String {
     let mut lines = vec![
         format!("Бэкап: {}", restore.path),
-        format!("Будет возвращено пакетов: {}", restore.changed),
+        format!("Будут включены пакеты из бэкапа: {}", restore.changed),
         String::new(),
     ];
     for (package, changed) in &restore.entries {
         if *changed {
-            lines.push(format!("• {package}"));
+            lines.push(format!("• {}", app_title(apps, package)));
         }
     }
     lines.push(String::new());
     lines.push(format!("Код подтверждения: {}", restore.token));
+    lines.push(
+        "Будут обработаны только пакеты, отмеченные как изменённые в этом бэкапе.".to_string(),
+    );
     lines.join("\n")
 }
 

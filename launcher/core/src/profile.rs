@@ -114,9 +114,14 @@ pub fn parse_profile(raw: Value) -> Result<Profile> {
         .filter(|map| !map.is_empty())
     else {
         return Err(Q2Error::data(
-            "targetConstraints должен точно привязывать профиль к диагностированному устройству",
+            "targetConstraints должен содержать fingerprint устройства",
         ));
     };
+    if non_empty_string(constraints_object.get("fingerprint")).is_none() {
+        return Err(Q2Error::data(
+            "targetConstraints.fingerprint должен быть непустой строкой",
+        ));
+    }
     let unsupported: Vec<&str> = sorted_keys(constraints_object)
         .into_iter()
         .filter(|key| !PROFILE_CONSTRAINT_KEYS.contains(key))
@@ -265,6 +270,11 @@ pub fn facts_for_profile(profile: &Profile, snapshot: &DeviceSnapshot) -> Result
             is_home_handler: snapshot.home_packages.contains(&item.package),
             is_current_home: snapshot.current_home.as_deref() == Some(item.package.as_str()),
             is_active_ime: snapshot.active_ime.as_deref() == Some(item.package.as_str()),
+            is_active_accessibility_service: snapshot
+                .active_accessibility_services
+                .contains(&item.package),
+            is_active_device_admin: snapshot.active_device_admins.contains(&item.package),
+            is_active_vpn_service: snapshot.active_vpn_services.contains(&item.package),
             enabled: package.enabled,
         });
     }
@@ -287,8 +297,8 @@ pub fn build_user_profile(
         }
         packages.push(json!({
             "package": name,
-            "rationale": "Выбрано пользователем в Q2 Home",
-            "riskLevel": "low",
+            "rationale": "Выбрано пользователем; совместимость не подтверждена каталогом модели",
+            "riskLevel": "medium",
         }));
     }
     if packages.is_empty() {
@@ -302,8 +312,8 @@ pub fn build_user_profile(
     let raw = json!({
         "schemaVersion": 1,
         "profileId": profile_id.filter(|id| !id.trim().is_empty()).unwrap_or(&generated_id),
-        "name": "Выбор в Q2 Home",
-        "description": "Профиль создан на устройстве из выбранных приложений",
+        "name": format!("Ручной выбор · {} {}", snapshot.manufacturer(), snapshot.model()),
+        "description": "Создан на устройстве из выбранных приложений; пакетам назначен средний риск до проверки для этой прошивки",
         "targetConstraints": {
             "fingerprint": snapshot.fingerprint(),
             "apiLevel": snapshot.api_level(),

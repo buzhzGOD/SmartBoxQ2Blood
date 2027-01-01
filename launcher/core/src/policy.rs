@@ -55,6 +55,15 @@ pub fn protection_reason(fact: &PackageFact) -> Option<&'static str> {
     if fact.is_active_ime {
         return Some("пакет является активной экранной клавиатурой");
     }
+    if fact.is_active_accessibility_service {
+        return Some("пакет является активной службой специальных возможностей");
+    }
+    if fact.is_active_device_admin {
+        return Some("пакет является активным администратором устройства");
+    }
+    if fact.is_active_vpn_service {
+        return Some("пакет предоставляет активную VPN-службу");
+    }
     if !fact
         .apk_path
         .as_deref()

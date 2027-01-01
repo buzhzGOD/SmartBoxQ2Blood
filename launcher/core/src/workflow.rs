@@ -15,7 +15,10 @@ use crate::profile::{
     PROFILE_HASH_PATTERN,
 };
 use crate::snapshot::{collect_snapshot, snapshot_json};
-use crate::storage::{device_key, digest, read_json, timestamp, verification_token, write_json};
+use crate::storage::{
+    device_key, digest, plan_confirmation_token, read_json, timestamp, verification_token,
+    write_json,
+};
 
 pub const BACKUP_REQUIRED_KEYS: &[&str] = &[
     "schemaVersion",
@@ -29,8 +32,46 @@ pub const BACKUP_REQUIRED_KEYS: &[&str] = &[
 ];
 pub const BACKUP_PACKAGE_KEYS: &[&str] = &["package", "originalEnabled", "changed"];
 
-pub fn plan_token(serial: &str, profile: &Profile, count: usize) -> String {
-    verification_token(serial, &digest(&profile.raw), count)
+fn plan_token(
+    profile: &Profile,
+    snapshot: &DeviceSnapshot,
+    facts: &[PackageFact],
+) -> Result<String> {
+    let mut packages = Vec::with_capacity(facts.len());
+    for fact in facts {
+        let state = snapshot.packages.get(&fact.name).ok_or_else(|| {
+            Q2Error::policy(format!(
+                "Пакет {} исчез из snapshot при построении token",
+                fact.name
+            ))
+        })?;
+        packages.push(json!({
+            "package": fact.name,
+            "apkPath": state.apk_path,
+            "enabled": state.enabled,
+            "disabled": state.disabled,
+        }));
+    }
+    let home_packages: Vec<String> = snapshot.home_packages.iter().cloned().collect();
+    let state_hash = digest(&json!({
+        "fingerprint": snapshot.fingerprint(),
+        "apiLevel": snapshot.api_level(),
+        "manufacturer": snapshot.manufacturer(),
+        "model": snapshot.model(),
+        "currentHome": snapshot.current_home,
+        "homePackages": home_packages,
+        "activeIme": snapshot.active_ime,
+        "activeAccessibilityServices": snapshot.active_accessibility_services,
+        "activeDeviceAdmins": snapshot.active_device_admins,
+        "activeVpnServices": snapshot.active_vpn_services,
+        "roleDiscoveryComplete": snapshot.role_discovery_complete,
+        "packages": packages,
+    }));
+    Ok(plan_confirmation_token(
+        &snapshot.serial,
+        &digest(&profile.raw),
+        &state_hash,
+    ))
 }
 
 /// Строит план: ограничения устройства, установленность, политика, наличие Home.
@@ -45,7 +86,12 @@ pub fn build_plan(profile: &Profile, snapshot: &DeviceSnapshot) -> Result<Plan> 
             "не удалось надёжно определить обработчик Home; изменения заблокированы",
         ));
     }
-    let token = plan_token(&snapshot.serial, profile, facts.len());
+    if !snapshot.role_discovery_complete {
+        return Err(Q2Error::policy(
+            "Не удалось надёжно определить активные системные роли; изменения заблокированы",
+        ));
+    }
+    let token = plan_token(profile, snapshot, &facts)?;
     Ok(Plan {
         profile: profile.clone(),
         snapshot: snapshot.clone(),
@@ -233,35 +279,82 @@ pub struct BackupSummary {
     pub manifest: BackupManifest,
 }
 
+#[derive(Debug, Clone)]
+pub struct BackupIssue {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BackupScan {
+    pub backups: Vec<BackupSummary>,
+    pub issues: Vec<BackupIssue>,
+}
+
 impl BackupSummary {
     pub fn remaining_changed(&self) -> usize {
         self.manifest.remaining_changed()
     }
 }
 
-/// Все читаемые бэкапы в data_root, новые сверху. Повреждённые пропускаются.
-pub fn list_backups(data_root: &Path) -> Vec<BackupSummary> {
-    let mut result = Vec::new();
-    let Ok(devices) = fs::read_dir(data_root) else {
-        return result;
+fn backup_directories(parent: &Path, issues: &mut Vec<BackupIssue>) -> Vec<PathBuf> {
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            issues.push(BackupIssue {
+                path: parent.to_path_buf(),
+                message: error.to_string(),
+            });
+            return Vec::new();
+        }
     };
-    for device in devices.flatten() {
-        let backups = device.path().join("backups");
-        let Ok(entries) = fs::read_dir(backups) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
+    let mut directories = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                issues.push(BackupIssue {
+                    path: parent.to_path_buf(),
+                    message: error.to_string(),
+                });
                 continue;
             }
-            if let Ok(manifest) = load_backup_manifest(&path.join("manifest.json")) {
-                result.push(BackupSummary { path, manifest });
+        };
+        match entry.file_type() {
+            Ok(file_type) if file_type.is_dir() => directories.push(entry.path()),
+            Ok(_) => {}
+            Err(error) => issues.push(BackupIssue {
+                path: entry.path(),
+                message: error.to_string(),
+            }),
+        }
+    }
+    directories
+}
+
+/// Finds readable backups and returns damaged or inaccessible entries for user-visible reporting.
+pub fn scan_backups(data_root: &Path) -> BackupScan {
+    let mut scan = BackupScan::default();
+    for device in backup_directories(data_root, &mut scan.issues) {
+        for path in backup_directories(&device.join("backups"), &mut scan.issues) {
+            match load_backup_manifest(&path.join("manifest.json")) {
+                Ok(manifest) => scan.backups.push(BackupSummary { path, manifest }),
+                Err(error) => scan.issues.push(BackupIssue {
+                    path: path.join("manifest.json"),
+                    message: error.message,
+                }),
             }
         }
     }
-    result.sort_by(|a, b| b.manifest.created_at.cmp(&a.manifest.created_at));
-    result
+    scan.backups
+        .sort_by(|a, b| b.manifest.created_at.cmp(&a.manifest.created_at));
+    scan
+}
+
+/// All readable backups in data_root, newest first. Use scan_backups to inspect skipped entries.
+pub fn list_backups(data_root: &Path) -> Vec<BackupSummary> {
+    scan_backups(data_root).backups
 }
 
 /// Пишет диагностику в data_root/<device-key>/diagnostics/<timestamp>.json.
@@ -310,6 +403,27 @@ pub fn apply_plan(
         ));
     }
     let snapshot = &plan.snapshot;
+    let current = collect_snapshot(shell, &snapshot.serial)?;
+    let targets_unchanged = plan.facts.iter().all(|fact| {
+        let planned = snapshot.packages.get(&fact.name);
+        let observed = current.packages.get(&fact.name);
+        planned == observed
+    });
+    if current.properties != snapshot.properties
+        || current.current_home != snapshot.current_home
+        || current.home_packages != snapshot.home_packages
+        || current.active_ime != snapshot.active_ime
+        || current.active_accessibility_services != snapshot.active_accessibility_services
+        || current.active_device_admins != snapshot.active_device_admins
+        || current.active_vpn_services != snapshot.active_vpn_services
+        || current.role_discovery_complete != snapshot.role_discovery_complete
+        || !targets_unchanged
+    {
+        return Err(Q2Error::policy(
+            "Состояние устройства изменилось после построения плана. Повторно выполните plan и подтвердите новый token.",
+        ));
+    }
+
     let (backup, mut manifest) = create_backup(data_root, &plan.profile, snapshot, &plan.facts)?;
     observer(ApplyEvent::BackupCreated {
         backup_dir: backup.display().to_string(),
@@ -320,10 +434,10 @@ pub fn apply_plan(
     let apply_result: Result<()> = (|| {
         for index in 0..plan.facts.len() {
             let name = plan.facts[index].name.clone();
-            shell.shell(&disable_args(&name), true)?;
             manifest.packages[index].changed = true;
-            changed.push(name.clone());
             write_manifest(&manifest_path, &manifest)?;
+            changed.push(name.clone());
+            shell.shell(&disable_args(&name), true)?;
             observer(ApplyEvent::PackageDisabled {
                 package: name.clone(),
             });

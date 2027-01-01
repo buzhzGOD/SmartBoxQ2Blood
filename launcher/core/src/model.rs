@@ -31,6 +31,10 @@ pub struct DeviceSnapshot {
     pub current_home: Option<String>,
     pub home_packages: BTreeSet<String>,
     pub active_ime: Option<String>,
+    pub active_accessibility_services: BTreeSet<String>,
+    pub active_device_admins: BTreeSet<String>,
+    pub active_vpn_services: BTreeSet<String>,
+    pub role_discovery_complete: bool,
     pub packages: BTreeMap<String, PackageState>,
 }
 
@@ -63,6 +67,9 @@ pub struct PackageFact {
     pub is_home_handler: bool,
     pub is_current_home: bool,
     pub is_active_ime: bool,
+    pub is_active_accessibility_service: bool,
+    pub is_active_device_admin: bool,
+    pub is_active_vpn_service: bool,
     pub enabled: bool,
 }
 
@@ -116,7 +123,7 @@ impl BackupManifest {
     }
 }
 
-/// План всегда строится заново перед применением; token привязан к serial, хешу профиля и числу пакетов.
+/// Token плана привязан к serial, хешу профиля и состоянию, показанному пользователю.
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub profile: Profile,

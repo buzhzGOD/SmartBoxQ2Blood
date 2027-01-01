@@ -13,7 +13,11 @@ function Check([string]$name, [bool]$cond) {
 function Run([string[]]$argv) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
-    $psi.Arguments = ($argv -join ' ')
+    if ($psi.PSObject.Properties.Name -contains 'ArgumentList') {
+        foreach ($arg in $argv) { $psi.ArgumentList.Add($arg) }
+    } else {
+        $psi.Arguments = ($argv | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join ' '
+    }
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
@@ -26,32 +30,36 @@ function Run([string[]]$argv) {
     [pscustomobject]@{ Code = $p.ExitCode; Out = $out; Err = $err }
 }
 
+$isWindowsPlatform = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+if ($isWindowsPlatform) { throw 'Run this fake-ADB e2e on a POSIX host with PowerShell 7.' }
+$Exe = (Resolve-Path $Exe).Path
 $fakeOrig = (Resolve-Path $FakeAdb).Path
-$fakeBytes = [IO.File]::ReadAllBytes($fakeOrig)
 $Profile = (Resolve-Path $Profile).Path
-if (Test-Path $WorkDir) {
-    foreach ($f in @('fakeadb.exe', 'fakeadb-src.exe')) {
-        $p = Join-Path $WorkDir $f
-        if (Test-Path $p) { [IO.File]::WriteAllBytes($p, [IO.File]::ReadAllBytes($fakeOrig)) }
+$WorkDir = [IO.Path]::GetFullPath($WorkDir)
+if (Test-Path -LiteralPath $WorkDir) {
+    if (-not (Test-Path -LiteralPath $WorkDir -PathType Container)) {
+        throw "WorkDir must be a directory: $WorkDir"
     }
-    Remove-Item -Recurse -Force $WorkDir
+    if (@(Get-ChildItem -LiteralPath $WorkDir -Force).Count -gt 0) {
+        throw "WorkDir must be empty; refusing to remove its contents: $WorkDir"
+    }
+} else {
+    New-Item -ItemType Directory -Path $WorkDir | Out-Null
 }
-New-Item -ItemType Directory -Path $WorkDir | Out-Null
 Remove-Item Env:FAKE_ADB_STATE -ErrorAction SilentlyContinue
 Remove-Item Env:FAKE_ADB_DISABLED -ErrorAction SilentlyContinue
-$FakeAdb = Join-Path $WorkDir 'fakeadb.exe'
-[IO.File]::WriteAllBytes($FakeAdb, $fakeBytes)
-$statePath = Join-Path $WorkDir 'fake-adb-state.txt'
-$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$shDest = Join-Path $WorkDir 'fake-adb.sh'
-if ($shDest -ne (Join-Path $scriptDir 'fake-adb.sh')) {
-    Copy-Item -Force (Join-Path $scriptDir 'fake-adb.sh') $shDest
+$FakeAdb = Join-Path $WorkDir 'fake-adb.sh'
+Copy-Item -LiteralPath $fakeOrig -Destination $FakeAdb
+& chmod +x $FakeAdb
+if ($LASTEXITCODE -ne 0) { throw 'Could not mark fake-adb.sh executable.' }
+$statePath = "/tmp/smartbox-q2-e2e-$PID"
+$env:FAKE_ADB_STATE = $statePath
+$env:FAKE_ADB_HOME = 'com.example.home'
+$env:FAKE_ADB_HOME_AFTER_FIRST = ''
+$homeMarker = "$statePath.home-seen"
+foreach ($p in @($statePath, "$statePath.tmp", $homeMarker)) {
+    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
 }
-# The fake adb script receives FAKE_ADB_STATE from the wrapper; if it is empty it falls back to
-# the default state file, so drop duplicates left from previous runs.
-foreach ($p in @($statePath, (Join-Path $WorkDir 'tmp\fake-adb-state'))) { if (Test-Path $p) { Remove-Item -Force $p } }
-if (Test-Path $statePath) { Remove-Item -Force $statePath }
-& 'C:\Program Files\Git\bin\bash.exe' -c 'rm -f /tmp/fake-adb-state /tmp/fake-adb-state.tmp' 2>$null
 
 $r = Run @('--version')
 Check 'version' ($r.Code -eq 0 -and $r.Out -match 'smartbox-q2 0\.2\.0')
@@ -66,11 +74,11 @@ $r = Run @('doctor', '--adb-path', $FakeAdb)
 Check 'doctor' ($r.Code -eq 0 -and $r.Out -match 'Android Debug Bridge' -and $r.Out -match 'Q2GOLDEN0001')
 
 $r = Run @('plan', '--adb-path', $FakeAdb, '--serial', 'Q2GOLDEN0001', '--profile', $Profile)
-Check 'plan token' ($r.Code -eq 0 -and $r.Out -match 'Verification token: 30FE972F01FD' -and $r.Out -match 'disable-user --user 0 com\.example\.ads')
+Check 'plan token' ($r.Code -eq 0 -and $r.Out -match 'Verification token: E031AB1C86DD' -and $r.Out -match 'disable-user --user 0 com\.example\.ads')
 Write-Host $r.Out
 
 $r = Run @('plan', "--adb-path=$FakeAdb", '--serial=Q2GOLDEN0001', "--profile=$Profile")
-Check 'plan equals-form flags' ($r.Code -eq 0 -and $r.Out -match 'Verification token: 30FE972F01FD')
+Check 'plan equals-form flags' ($r.Code -eq 0 -and $r.Out -match 'Verification token: E031AB1C86DD')
 
 $r = Run @('plan', '--adb-path', $FakeAdb, '--serial', '--profile', $Profile)
 Check 'flag missing value' ($r.Code -eq 2 -and $r.Err -match '--serial')
@@ -97,7 +105,20 @@ Check 'apply dry-run' ($r.Code -eq 0 -and $r.Out -match '--apply')
 $r = Run @('apply', '--adb-path', $FakeAdb, '--data-root', $WorkDir, '--serial', 'Q2GOLDEN0001', '--profile', $Profile, '--apply', '--token', 'BAD')
 Check 'apply bad token' ($r.Code -eq 2 -and $r.Err -match 'token')
 
-$r = Run @('apply', '--adb-path', $FakeAdb, '--data-root', $WorkDir, '--serial', 'Q2GOLDEN0001', '--profile', $Profile, '--apply', '--token', '30FE972F01FD')
+$env:FAKE_ADB_HOME = 'com.android.launcher3'
+$r = Run @('apply', '--adb-path', $FakeAdb, '--data-root', $WorkDir, '--serial', 'Q2GOLDEN0001', '--profile', $Profile, '--apply', '--token', 'E031AB1C86DD')
+Check 'apply rejects stale snapshot token' ($r.Code -eq 2 -and $r.Err -match 'token')
+$env:FAKE_ADB_HOME = 'com.example.home'
+if (Test-Path -LiteralPath $homeMarker) { Remove-Item -LiteralPath $homeMarker -Force }
+$env:FAKE_ADB_HOME_AFTER_FIRST = 'com.android.launcher3'
+$r = Run @('apply', '--adb-path', $FakeAdb, '--data-root', $WorkDir, '--serial', 'Q2GOLDEN0001', '--profile', $Profile, '--apply', '--token', 'E031AB1C86DD')
+Check 'apply rejects state changing during confirmation' ($r.Code -eq 2 -and $r.Err -match 'состояние устройства изменилось')
+Remove-Item Env:FAKE_ADB_HOME_AFTER_FIRST -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath $homeMarker) { Remove-Item -LiteralPath $homeMarker -Force }
+
+Check 'stale apply creates no backup' (@(Get-ChildItem $WorkDir -Recurse -Filter 'manifest.json').Count -eq 0)
+
+$r = Run @('apply', '--adb-path', $FakeAdb, '--data-root', $WorkDir, '--serial', 'Q2GOLDEN0001', '--profile', $Profile, '--apply', '--token', 'E031AB1C86DD')
 Check 'apply ok' ($r.Code -eq 0 -and $r.Out -match 'backups')
 Write-Host $r.Out
 
@@ -128,6 +149,7 @@ if ($manifest) {
     Check 'restore nothing left' ($r.Code -eq 0 -and $r.Out -notmatch 'Verification token')
 }
 
+$env:FAKE_ADB_HOME = 'com.android.launcher3'
 $r = Run @('diagnose', '--adb-path', $FakeAdb, '--data-root', $WorkDir, '--serial', 'Q2GOLDEN0001')
 Check 'diagnose' ($r.Code -eq 0 -and $r.Out -match 'Android: 10 \(API 29\)' -and $r.Out -match 'diagnostics')
 Write-Host $r.Out
@@ -152,5 +174,11 @@ Check 'open home selector' ($r.Code -eq 0 -and $r.Out -match 'Starting: Intent')
 $r = Run @('bogus')
 Check 'unknown command' ($r.Code -eq 2 -and $r.Err -match 'bogus')
 
+foreach ($p in @($statePath, "$statePath.tmp", $homeMarker)) {
+    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
+}
+Remove-Item Env:FAKE_ADB_STATE -ErrorAction SilentlyContinue
+Remove-Item Env:FAKE_ADB_HOME -ErrorAction SilentlyContinue
+Remove-Item Env:FAKE_ADB_HOME_AFTER_FIRST -ErrorAction SilentlyContinue
 if ($fail -gt 0) { Write-Host "FAILED: $fail"; exit 1 }
 Write-Host "ALL PASSED"

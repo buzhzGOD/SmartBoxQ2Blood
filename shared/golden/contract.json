@@ -15,7 +15,39 @@
   "profile": {
     "canonical": "{\"name\":\"Эталонный профиль\",\"operation\":\"disable-user\",\"packages\":[{\"package\":\"com.example.ads\",\"rationale\":\"Рекламный модуль\",\"riskLevel\":\"low\"},{\"package\":\"com.example.store\",\"rationale\":\"Магазин приложений\",\"riskLevel\":\"medium\"}],\"profileId\":\"golden-q2-profile\",\"schemaVersion\":1,\"targetConstraints\":{\"apiLevel\":29,\"fingerprint\":\"SmartBox/q2/q2:10/Q2.2026/1:user/release-keys\",\"manufacturer\":\"SmartBox\",\"model\":\"Q2\"},\"userId\":0}",
     "hash": "e4d93bccc97bc77832790798c57eda4aa8926e21d19d72674b882ea4c676e59d",
-    "applyTokenCount2": "30FE972F01FD",
+    "planState": {
+      "fingerprint": "SmartBox/q2/q2:10/Q2.2026/1:user/release-keys",
+      "apiLevel": "29",
+      "manufacturer": "SmartBox",
+      "model": "Q2",
+      "currentHome": "com.example.home",
+      "homePackages": [
+        "com.android.launcher3",
+        "com.example.home"
+      ],
+      "activeIme": "com.example.ime",
+      "activeAccessibilityServices": [],
+      "activeDeviceAdmins": [],
+      "activeVpnServices": [],
+      "roleDiscoveryComplete": true,
+      "packages": [
+        {
+          "package": "com.example.ads",
+          "apkPath": "/data/app/com.example.ads-1/base.apk",
+          "enabled": true,
+          "disabled": false
+        },
+        {
+          "package": "com.example.store",
+          "apkPath": "/data/app/com.example.store-1/base.apk",
+          "enabled": true,
+          "disabled": false
+        }
+      ]
+    },
+    "planStateHash": "1c9f642c31a059c8df6777460bb853f229bce7ff0ee5a7ac550b0873d2aa1183",
+    "applyToken": "E031AB1C86DD",
+    "verificationTokenCount2": "30FE972F01FD",
     "restoreTokenCount1": "7BAE0C75AAA0"
   }
 }

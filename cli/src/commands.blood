@@ -172,6 +172,10 @@ pub fn cmd_apply(adb: Adb, root: DataRoot, serial: str, profile_path: str, apply
     if provided != plan.token {
         return Result.Err(policy("Неверный verification token. Выполните plan заново и передайте показанный token."))
     }
+    let current = collect_snapshot(adb.exe.clone(), serial.clone())?
+    if !apply_snapshot_matches(snapshot.clone(), current, plan.items.clone()) {
+        return Result.Err(policy("Состояние устройства изменилось после построения плана. Повторно выполните plan и подтвердите новый token."))
+    }
     let fingerprint = snapshot_fingerprint(snapshot.clone())
     let stamp = date_stamp()
     let backups_root = dev_data_dir(root, serial.clone(), fingerprint.clone(), "backups")
@@ -201,24 +205,23 @@ pub fn cmd_apply(adb: Adb, root: DataRoot, serial: str, profile_path: str, apply
     while idx < packages_count {
         let name = plan.items.get(idx) ?? PlanItem { name: "", apk_path: Option.None }
         let name = name.name.clone()
+        match update_entry(manifest.clone(), idx, true) {
+            .Some(updated) => { manifest = updated }
+            .None => {}
+        }
+        match write_manifest(manifest_path.clone(), manifest.clone()) {
+            .Ok(_) => { changed.push(idx) }
+            .Err(err) => {
+                let detail = rollback(adb.exe.clone(), serial.clone(), mut manifest.clone(), changed.clone(), manifest_path.clone())
+                return Result.Err(policy("${err.message} $detail"))
+            }
+        }
         let res = shell(adb.exe.clone(), serial.clone(), ["pm", "disable-user", "--user", "0", name.clone()], true)
         match res {
             .Ok(_) => {}
             .Err(err) => {
                 let detail = rollback(adb.exe.clone(), serial.clone(), mut manifest.clone(), changed.clone(), manifest_path.clone())
                 return Result.Err(policy("${err.message} $detail\n"))
-            }
-        }
-        match update_entry(manifest.clone(), idx, true) {
-            .Some(updated) => { manifest = updated }
-            .None => {}
-        }
-        changed.push(idx)
-        match write_manifest(manifest_path.clone(), manifest.clone()) {
-            .Ok(_) => {}
-            .Err(err) => {
-                let detail = rollback(adb.exe.clone(), serial.clone(), mut manifest.clone(), changed.clone(), manifest_path.clone())
-                return Result.Err(policy("${err.message} $detail"))
             }
         }
         let refreshed = match collect_snapshot(adb.exe.clone(), serial.clone()) {
@@ -288,6 +291,42 @@ priv fn find_state(snapshot: DeviceSnapshot, name: str) -> Option<PackageState> 
         }
     }
     Option.None
+}
+
+priv fn apply_snapshot_matches(before: DeviceSnapshot, current: DeviceSnapshot, items: Vec<PlanItem>) -> bool {
+    if before.serial != current.serial
+        || before.properties != current.properties
+        || before.current_home != current.current_home
+        || before.active_ime != current.active_ime
+        || before.active_accessibility_services != current.active_accessibility_services
+        || before.active_device_admins != current.active_device_admins
+        || before.active_vpn_services != current.active_vpn_services
+        || before.role_discovery_complete != current.role_discovery_complete {
+        return false
+    }
+    let before_homes = before.home_packages.clone()
+    before_homes.sort_by { a, b => std.text.cmp(a.clone(), b.clone()) }
+    let current_homes = current.home_packages.clone()
+    current_homes.sort_by { a, b => std.text.cmp(a.clone(), b.clone()) }
+    if before_homes != current_homes {
+        return false
+    }
+    for item in items {
+        let previous = match find_state(before.clone(), item.name.clone()) {
+            .Some(state) => state,
+            .None => return false
+        }
+        let observed = match find_state(current.clone(), item.name.clone()) {
+            .Some(state) => state,
+            .None => return false
+        }
+        if previous.apk_path != observed.apk_path
+            || previous.enabled != observed.enabled
+            || previous.disabled != observed.disabled {
+            return false
+        }
+    }
+    true
 }
 
 priv fn same_str(a: str, b: str) -> bool {

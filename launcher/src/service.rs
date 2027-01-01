@@ -16,10 +16,10 @@ use smartbox_q2_core::model::{
 use smartbox_q2_core::snapshot::{package_rows, PackageRow};
 use smartbox_q2_core::storage::{device_key, write_json};
 use smartbox_q2_core::workflow::{
-    apply_plan, build_plan, constraint_mismatches, diagnose, execute_restore, list_backups,
-    preview_restore,
+    apply_plan, build_plan, constraint_mismatches, diagnose, execute_restore, preview_restore,
+    scan_backups,
 };
-use smartbox_q2_core::{profile as core_profile, ErrorKind};
+use smartbox_q2_core::{profile as core_profile, ErrorKind, Q2Error};
 
 use crate::android_api::AndroidApi;
 use crate::shell::ShizukuShell;
@@ -102,6 +102,7 @@ pub struct ServiceState {
     pub rows: Vec<RowView>,
     pub profiles: Vec<ProfileView>,
     pub backups: Vec<BackupView>,
+    pub backup_issues: Vec<String>,
     pub plan: Option<PlanView>,
     pub restore: Option<RestoreView>,
     pub log: Vec<String>,
@@ -384,7 +385,9 @@ impl Worker {
     }
 
     fn load_backups(&self) {
-        let views: Vec<BackupView> = list_backups(&self.data_root)
+        let scan = scan_backups(&self.data_root);
+        let views: Vec<BackupView> = scan
+            .backups
             .into_iter()
             .map(|summary| {
                 let remaining = summary.remaining_changed();
@@ -398,7 +401,14 @@ impl Worker {
                 }
             })
             .collect();
-        lock(&self.state).backups = views;
+        let issues: Vec<String> = scan
+            .issues
+            .into_iter()
+            .map(|issue| format!("{}: {}", issue.path.display(), issue.message))
+            .collect();
+        let mut state = lock(&self.state);
+        state.backups = views;
+        state.backup_issues = issues;
     }
 
     fn diagnose(&mut self) {
@@ -480,6 +490,7 @@ impl Worker {
                     selected.len()
                 ));
                 self.load_profiles();
+                self.plan(&path.display().to_string());
             }
             Err(error) => self.fail("сохранение профиля", error),
         }
@@ -621,7 +632,20 @@ impl Worker {
             state.busy = Some("Проверка бэкапа".to_string());
         }
         let serial = self.resolve_serial();
-        let result = preview_restore(&serial, Path::new(path));
+        let result = (|| {
+            let snapshot = smartbox_q2_core::snapshot::collect_snapshot(&self.shell, &serial)?;
+            let Some(preview) = preview_restore(&serial, Path::new(path))? else {
+                return Ok(None);
+            };
+            if preview.manifest.serial != serial
+                || preview.manifest.fingerprint != snapshot.fingerprint()
+            {
+                return Err(Q2Error::policy(
+                    "Бэкап принадлежит другому устройству или прошивке; выберите бэкап текущего устройства",
+                ));
+            }
+            Ok(Some(preview))
+        })();
         lock(&self.state).busy = None;
         match result {
             Ok(Some(preview)) => {

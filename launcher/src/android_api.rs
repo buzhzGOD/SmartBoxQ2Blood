@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use android_activity::AndroidApp;
 use base64::Engine;
-use jni::objects::{JObject, JString, JValue};
+use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jint, jobject};
 use jni::{JNIEnv, JavaVM};
 
@@ -14,7 +14,7 @@ const SELF_PACKAGE: &str = "local.smartboxq2.launcher";
 const ICON_SIZE: usize = 96;
 const FLAG_ACTIVITY_NEW_TASK: jint = 0x1000_0000;
 const FLAG_ACTIVITY_RESET_TASK_IF_NEEDED: jint = 0x0020_0000;
-const BRIDGE_CLASS: &str = "local/smartboxq2/launcher/ShizukuBridge";
+const BRIDGE_CLASS_NAME: &str = "local.smartboxq2.launcher.ShizukuBridge";
 
 #[derive(Debug, Clone)]
 pub struct AppEntry {
@@ -437,12 +437,13 @@ impl AndroidApi {
         let vm = self.vm();
         let mut env = vm.attach_current_thread().ok()?;
         let result = env.with_local_frame(8, |env| -> jni::errors::Result<jint> {
+            let bridge_class = self.bridge_class(env)?;
             let call = match with_string {
                 Some(value) => {
                     let arg = env.new_string(value)?;
-                    env.call_static_method(BRIDGE_CLASS, name, sig, &[JValue::Object(&arg)])?
+                    env.call_static_method(&bridge_class, name, sig, &[JValue::Object(&arg)])?
                 }
-                None => env.call_static_method(BRIDGE_CLASS, name, sig, &[])?,
+                None => env.call_static_method(&bridge_class, name, sig, &[])?,
             };
             if sig.ends_with(")V") {
                 call.v()?;
@@ -453,11 +454,38 @@ impl AndroidApi {
         });
         match result {
             Ok(value) => Some(value),
-            Err(_) => {
+            Err(error) => {
+                log::warn!("Shizuku bridge call {name} failed: {error}");
+                let _ = env.exception_describe();
                 let _ = env.exception_clear();
                 None
             }
         }
+    }
+
+    fn bridge_class<'local>(
+        &self,
+        env: &mut JNIEnv<'local>,
+    ) -> jni::errors::Result<JClass<'local>> {
+        let activity = self.activity();
+        let class_loader = env
+            .call_method(
+                &activity,
+                "getClassLoader",
+                "()Ljava/lang/ClassLoader;",
+                &[],
+            )?
+            .l()?;
+        let class_name = env.new_string(BRIDGE_CLASS_NAME)?;
+        let bridge_class = env
+            .call_method(
+                &class_loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&class_name)],
+            )?
+            .l()?;
+        Ok(JClass::from(bridge_class))
     }
 
     /// 0 - Shizuku is not running (or the bridge class is missing),
@@ -476,6 +504,7 @@ impl AndroidApi {
         let vm = self.vm();
         let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
         let raw_result = env.with_local_frame(16, |env| -> jni::errors::Result<String> {
+            let bridge_class = self.bridge_class(env)?;
             let empty = env.new_string("")?;
             let array =
                 env.new_object_array(args.len() as jint, "java/lang/String", JObject::from(empty))?;
@@ -485,7 +514,7 @@ impl AndroidApi {
             }
             let result = env
                 .call_static_method(
-                    BRIDGE_CLASS,
+                    &bridge_class,
                     "exec",
                     "([Ljava/lang/String;J)Ljava/lang/String;",
                     &[JValue::Object(&array), JValue::Long(timeout_ms)],

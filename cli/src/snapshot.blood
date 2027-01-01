@@ -16,6 +16,118 @@ pub fn package_from_component(text: str) -> Option<str> {
     Option.None
 }
 
+priv fn role_package_from_component(text: str) -> Option<str> {
+    let candidate = std.text.trim(text.clone())
+    let token = if candidate.contains(" ") {
+        let pair = candidate.rsplit_once(" ") catch {
+            std.NotFound { .. } => return Option.None
+        }
+        pair.after.clone()
+    } else {
+        candidate.clone()
+    }
+    let prefix = "ComponentInfo{"
+    let token = if token.starts_with(prefix.clone()) {
+        token[prefix.len()..].clone()
+    } else if token.contains("{") {
+        let pair = token.rsplit_once("{") catch {
+            std.NotFound { .. } => return Option.None
+        }
+        pair.after.clone()
+    } else {
+        token.clone()
+    }
+    let pair = token.split_once("/") catch {
+        std.NotFound { .. } => return Option.None
+    }
+    if is_valid_package_name(pair.before.clone()) {
+        Option.Some(pair.before.clone())
+    } else {
+        Option.None
+    }
+}
+
+pub fn active_accessibility_services(output: str) -> Vec<str> {
+    let packages: Vec<str> = []
+    for component in std.text.split(output.clone(), ":") {
+        match role_package_from_component(component.clone()) {
+            .Some(package) => {
+                if !packages.clone().contains(package.clone()) {
+                    packages.push(package.clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    packages.sort_by { a, b => std.text.cmp(a.clone(), b.clone()) }
+    packages
+}
+
+pub fn active_device_admins(output: str) -> Vec<str> {
+    let packages: Vec<str> = []
+    let in_admin_section = false
+    for line in std.text.lines(output.clone()) {
+        if line.contains("Enabled Device Admins") {
+            in_admin_section = true
+            continue
+        }
+        if in_admin_section && std.text.trim(line.clone()).len() == 0 {
+            in_admin_section = false
+        }
+        if in_admin_section {
+            match role_package_from_component(line.clone()) {
+                .Some(package) => {
+                    if !packages.clone().contains(package.clone()) {
+                        packages.push(package.clone())
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    packages.sort_by { a, b => std.text.cmp(a.clone(), b.clone()) }
+    packages
+}
+
+pub fn active_vpn_services(output: str) -> Vec<str> {
+    let packages: Vec<str> = []
+    let service_package: Option<str> = Option.None
+    for line in std.text.lines(output.clone()) {
+        if line.contains("ServiceRecord{") {
+            service_package = role_package_from_component(line.clone())
+        }
+        if line.contains("packageName=") {
+            let pair = line.split_once("packageName=") catch {
+                std.NotFound { .. } => { continue }
+            }
+            let package = std.text.trim(pair.after.clone())
+            if is_valid_package_name(package.clone()) {
+                service_package = Option.Some(package.clone())
+            }
+        }
+        if line.contains("permission=android.permission.BIND_VPN_SERVICE") {
+            match service_package.clone() {
+                .Some(package) => {
+                    if !packages.clone().contains(package.clone()) {
+                        packages.push(package.clone())
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    packages.sort_by { a, b => std.text.cmp(a.clone(), b.clone()) }
+    packages
+}
+
+pub fn strings_json(items: Vec<str>) -> std.json.Value {
+    let list: buf<std.json.Value> = std.buf.new()
+    for item in items {
+        std.buf.push(mut list, std.json.Value.Str { value: item.clone() })
+    }
+    std.json.Value.List { items: list }
+}
+
 pub fn snapshot_json(snapshot: DeviceSnapshot, adb_version: str) -> std.json.Value needs { std.sys.Clock } {
     let props = std.json.object()
     for entry in snapshot.properties.clone() {
@@ -47,6 +159,10 @@ pub fn snapshot_json(snapshot: DeviceSnapshot, adb_version: str) -> std.json.Val
     std.json.ObjectBuilder.push(mut root, "currentHomePackage", option_string(snapshot.current_home))
     std.json.ObjectBuilder.push(mut root, "homePackages", homes)
     std.json.ObjectBuilder.push(mut root, "activeImePackage", option_string(snapshot.active_ime))
+    std.json.ObjectBuilder.push(mut root, "activeAccessibilityServices", strings_json(snapshot.active_accessibility_services))
+    std.json.ObjectBuilder.push(mut root, "activeDeviceAdmins", strings_json(snapshot.active_device_admins))
+    std.json.ObjectBuilder.push(mut root, "activeVpnServices", strings_json(snapshot.active_vpn_services))
+    std.json.ObjectBuilder.push(mut root, "roleDiscoveryComplete", std.json.Value.Bool { value: snapshot.role_discovery_complete })
     std.json.ObjectBuilder.push(mut root, "packages", std.json.ObjectBuilder.finish(move pkgs))
     std.json.ObjectBuilder.finish(move root)
 }
@@ -75,4 +191,16 @@ pub fn timestamp_now() -> str needs { std.sys.Clock } {
 test "package from component picks last component line" {
     assert package_from_component("Warning: foo\ncom.example.home/.HomeActivity\n") == Option.Some("com.example.home")
     assert package_from_component("no component here") is .None
+}
+
+test "active role parsers collect only package ids" {
+    let accessibility = active_accessibility_services("com.example.access/.Service:ComponentInfo{com.example.second/.Assist}")
+    assert accessibility.clone().contains("com.example.access")
+    assert accessibility.clone().contains("com.example.second")
+
+    let admins = active_device_admins("Enabled Device Admins (User 0):\n  com.example.admin/.Receiver:\n    policies:\n\n")
+    assert admins.clone().contains("com.example.admin")
+
+    let vpns = active_vpn_services("ACTIVITY MANAGER SERVICES\n  * ServiceRecord{abc u0 com.example.vpn/.VpnService}\n    permission=android.permission.BIND_VPN_SERVICE\n")
+    assert vpns.clone().contains("com.example.vpn")
 }

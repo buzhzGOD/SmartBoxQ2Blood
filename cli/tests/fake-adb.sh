@@ -1,4 +1,5 @@
-# fake adb shim -> linux bash (Windows only)
+#!/bin/sh
+# fake adb shim
 # State file: $FAKE_ADB_STATE (sh wrapper overrides to a clean /tmp path for forbidden chars).
 state_file="/tmp/fake-adb-state"
 case "${FAKE_ADB_STATE:-}" in
@@ -46,8 +47,23 @@ case "$1" in
       enable) pkg="$3"; pkg="${pkg#--user}"; if [ "$pkg" = "0" ]; then pkg="$4"; fi; if [ "$pkg" = "--user" ] || [ -z "$pkg" ]; then pkg="$5"; fi; grep -vx "$pkg" "$state_file" > "$state_file.tmp" 2>/dev/null; mv "$state_file.tmp" "$state_file" 2>/dev/null; echo "Package $pkg new state: enabled" ;;
     esac ;;
   am) [ "$2" = "start" ] && echo "Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.HOME] }" ;;
-  cmd) case "$2" in package) case "$3" in resolve-activity) echo "priority=0 preferredOrder=0"; echo "com.android.launcher3/.HomeActivity" ;; query-activities) echo "com.android.launcher3/.HomeActivity"; echo "com.example.home/.HomeActivity" ;; esac ;; esac ;;
-  settings) [ "$2" = "get" ] && [ "$3" = "secure" ] && [ "$4" = "default_input_method" ] && echo "com.example.ime/.ImeService" ;;
+  cmd) case "$2" in package) case "$3" in resolve-activity)
+    home="${FAKE_ADB_HOME:-com.android.launcher3}"
+    if [ -n "${FAKE_ADB_HOME_AFTER_FIRST:-}" ]; then
+      marker="${state_file}.home-seen"
+      if [ -f "$marker" ]; then home="$FAKE_ADB_HOME_AFTER_FIRST"; else : > "$marker"; fi
+    fi
+    echo "priority=0 preferredOrder=0"
+    echo "$home/.HomeActivity" ;;
+    query-activities) echo "com.android.launcher3/.HomeActivity"; echo "com.example.home/.HomeActivity" ;; esac ;; esac ;;
+  settings)
+    if [ "$2" = "get" ] && [ "$3" = "secure" ] && [ "$4" = "default_input_method" ]; then echo "com.example.ime/.ImeService"; fi
+    if [ "$2" = "get" ] && [ "$3" = "secure" ] && [ "$4" = "enabled_accessibility_services" ]; then echo "null"; fi ;;
+  dumpsys)
+    case "$2" in
+      device_policy) echo "Current Device Policy Manager state:"; echo "Enabled Device Admins (User 0):" ;;
+      activity) [ "$3" = "services" ] && echo "ACTIVITY MANAGER SERVICES (dumpsys activity services)" ;;
+    esac ;;
   *) echo "unsupported fake adb command: $*" >&2; exit 1 ;;
 esac
 exit 0

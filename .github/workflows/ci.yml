@@ -102,3 +102,12 @@ jobs:
           blood test
           blood build
           ./smartbox_q2 --version
+      - name: Fake ADB end-to-end tests
+        shell: pwsh
+        run: |
+          $workDir = Join-Path $env:RUNNER_TEMP ("smartbox-q2-e2e-" + $env:GITHUB_RUN_ID)
+          & ./cli/tests/e2e.ps1 `
+            -Exe (Resolve-Path ./cli/smartbox_q2).Path `
+            -FakeAdb (Resolve-Path ./cli/tests/fake-adb.sh).Path `
+            -Profile (Resolve-Path ./shared/golden/profile.json).Path `
+            -WorkDir $workDir

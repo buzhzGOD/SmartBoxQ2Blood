@@ -41,7 +41,8 @@ Blood CLI `smartbox-q2` реализует ту же спецификацию, �
 - `profileHash = SHA-256(canonicalJson(profile))` в hex (нижний регистр).
 - `deviceKey = первые 16 hex SHA-256(serial + 0x00 + fingerprint)`.
 - `verification_token(serial, profileHash, count) = первые 12 hex SHA-256(serial + 0x00 + profileHash + 0x00 + decimal(count))` в верхнем регистре. Для `apply` `count` = число пакетов плана; для `restore` `count` = число записей с `changed=true` в `manifest.json`.
-- Golden: `deviceKey("Q2GOLDEN0001", "SmartBox/q2/q2:10/Q2.2026/1:user/release-keys") = 5549cf81e5cbf70f`; `profileHash(golden profile) = e4d93bccc97bc77832790798c57eda4aa8926e21d19d72674b882ea4c676e59d`; `apply token (2 пакета) = 30FE972F01FD`; `restore token (1 changed) = 7BAE0C75AAA0` (после apply двух пакетов `changed=2`, token `30FE972F01FD`).
+- Golden: `deviceKey("Q2GOLDEN0001", "SmartBox/q2/q2:10/Q2.2026/1:user/release-keys") = 5549cf81e5cbf70f`; `profileHash(golden profile) = e4d93bccc97bc77832790798c57eda4aa8926e21d19d72674b882ea4c676e59d`; snapshot-bound apply token для golden-состояния `E031AB1C86DD`; `restore token (1 changed) = 7BAE0C75AAA0` (после apply двух пакетов restore token `30FE972F01FD`).
+- Перед построением плана snapshot проверяет accessibility-настройки, активные device-admin и VPN-службы. На Android-вариантах с нераспознанным/недоступным выводом роль-снимок помечается неполным и операции блокируются до проверки совместимости.
 - Канонический пример из контракта: `{"a":1,"b":"привет"}` → SHA-256 `7455f6733f88b6e429c7139d381d01e747675f301db77b35b7eb520257e45202`.
 
 ## Диагностика

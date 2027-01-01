@@ -41,6 +41,19 @@ pub fn verification_token(serial: str, profile_hash: str, count: u64) -> str {
     std.text.ascii_upper_str(head)
 }
 
+pub fn plan_confirmation_token(serial: str, profile_hash: str, state_hash: str) -> str {
+    let bytes = std.bytes.Bytes.new()
+    std.bytes.Bytes.push_str(mut bytes, serial)
+    std.bytes.Bytes.push_byte(mut bytes, 0u8)
+    std.bytes.Bytes.push_str(mut bytes, profile_hash)
+    std.bytes.Bytes.push_byte(mut bytes, 0u8)
+    std.bytes.Bytes.push_str(mut bytes, state_hash)
+    let digest = std.crypto.sha256(std.bytes.Bytes.view_of(bytes))
+    let hex = std.enc.hex_32(digest)
+    let head = hex[0..12].clone()
+    std.text.ascii_upper_str(head)
+}
+
 test "device key golden" {
     let key = device_key("Q2GOLDEN0001", "SmartBox/q2/q2:10/Q2.2026/1:user/release-keys")
     assert key == "5549cf81e5cbf70f"
@@ -50,4 +63,8 @@ test "apply and restore tokens golden" {
     let hash = "e4d93bccc97bc77832790798c57eda4aa8926e21d19d72674b882ea4c676e59d"
     assert verification_token("Q2GOLDEN0001", hash, 2u64) == "30FE972F01FD"
     assert verification_token("Q2GOLDEN0001", hash, 1u64) == "7BAE0C75AAA0"
+}
+
+test "plan confirmation token includes state hash" {
+    assert plan_confirmation_token("Q2GOLDEN0001", "profile-hash", "state-hash") == "08A926B2B8E7"
 }

@@ -6,12 +6,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use smartbox_q2_core::error::{Q2Error, Result};
-use smartbox_q2_core::model::{ApplyEvent, CommandResult, Shell};
+use smartbox_q2_core::model::{ApplyEvent, CommandResult, DeviceSnapshot, PackageState, Shell};
 use smartbox_q2_core::profile::{build_user_profile, load_profile, validate_constraints};
-use smartbox_q2_core::snapshot::package_rows;
-use smartbox_q2_core::storage::{canonical_json, device_key, digest, verification_token};
+use smartbox_q2_core::snapshot::{
+    active_accessibility_services, active_device_admins, active_vpn_services, package_rows,
+};
+use smartbox_q2_core::storage::{
+    canonical_json, device_key, digest, plan_confirmation_token, verification_token,
+};
 use smartbox_q2_core::workflow::{
-    apply_plan, build_plan, execute_restore, list_backups, load_backup_manifest, preview_restore,
+    apply_plan, build_plan, create_backup, execute_restore, list_backups, load_backup_manifest,
+    preview_restore, scan_backups,
 };
 
 const SERIAL: &str = "Q2GOLDEN0001";
@@ -58,6 +63,10 @@ struct FakeState {
     packages: BTreeMap<String, (String, bool, bool)>, // path, enabled, disabled
     fail_disable: BTreeSet<String>,
     ignore_disable: BTreeSet<String>,
+    panic_after_disable: BTreeSet<String>,
+    incomplete_accessibility_discovery: bool,
+    incomplete_device_policy_discovery: bool,
+    incomplete_activity_services_discovery: bool,
     fail_enable: BTreeSet<String>,
     commands: Vec<Vec<String>>,
     mutating_shell_calls: usize,
@@ -105,6 +114,10 @@ impl FakeState {
             packages,
             fail_disable: BTreeSet::new(),
             ignore_disable: BTreeSet::new(),
+            panic_after_disable: BTreeSet::new(),
+            incomplete_accessibility_discovery: false,
+            incomplete_device_policy_discovery: false,
+            incomplete_activity_services_discovery: false,
             fail_enable: BTreeSet::new(),
             commands: Vec::new(),
             mutating_shell_calls: 0,
@@ -175,6 +188,30 @@ impl Shell for FakeShell {
             ["settings", "get", "secure", "default_input_method"] => {
                 (0, format!("{}\n", state.active_ime))
             }
+            ["settings", "get", "secure", "enabled_accessibility_services"] => {
+                if state.incomplete_accessibility_discovery {
+                    (1, String::new())
+                } else {
+                    (0, "null\n".to_string())
+                }
+            }
+            ["dumpsys", "device_policy"] => (
+                0,
+                if state.incomplete_device_policy_discovery {
+                    "Current Device Policy Manager state:\n".to_string()
+                } else {
+                    "Current Device Policy Manager state:\nEnabled Device Admins (User 0):\n\n"
+                        .to_string()
+                },
+            ),
+            ["dumpsys", "activity", "services"] => (
+                0,
+                if state.incomplete_activity_services_discovery {
+                    String::new()
+                } else {
+                    "ACTIVITY MANAGER SERVICES (dumpsys activity services)\n".to_string()
+                },
+            ),
             ["cmd", "package", "resolve-activity", ..] => (
                 0,
                 format!(
@@ -200,6 +237,9 @@ impl Shell for FakeShell {
                             entry.1 = false;
                             entry.2 = true;
                         }
+                    }
+                    if state.panic_after_disable.contains(*package) {
+                        panic!("simulated abrupt termination after package mutation");
                     }
                     (0, format!("Package {package} new state: disabled-user\n"))
                 }
@@ -268,12 +308,107 @@ fn golden_vectors_match_independent_node_oracle() {
     );
     let profile = load_profile(&golden_profile_path()).unwrap();
     assert_eq!(
-        smartbox_q2_core::workflow::plan_token(SERIAL, &profile, 2),
-        golden["profile"]["applyTokenCount2"].as_str().unwrap()
+        verification_token(SERIAL, &digest(&profile.raw), 2),
+        golden["profile"]["verificationTokenCount2"]
+            .as_str()
+            .unwrap()
     );
     assert_eq!(
         verification_token(SERIAL, golden["profile"]["hash"].as_str().unwrap(), 1),
         golden["profile"]["restoreTokenCount1"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn plan_confirmation_token_matches_independent_snapshot_vector() {
+    let vectors = golden();
+    let state = &vectors["profile"]["planState"];
+    let mut snapshot = DeviceSnapshot {
+        serial: SERIAL.to_string(),
+        current_home: state["currentHome"].as_str().map(str::to_string),
+        active_ime: state["activeIme"].as_str().map(str::to_string),
+        role_discovery_complete: state["roleDiscoveryComplete"].as_bool().unwrap(),
+        ..DeviceSnapshot::default()
+    };
+    for (field, property) in [
+        ("fingerprint", "ro.build.fingerprint"),
+        ("apiLevel", "ro.build.version.sdk"),
+        ("manufacturer", "ro.product.manufacturer"),
+        ("model", "ro.product.model"),
+    ] {
+        snapshot.properties.insert(
+            property.to_string(),
+            state[field].as_str().unwrap().to_string(),
+        );
+    }
+    for home in state["homePackages"].as_array().unwrap() {
+        snapshot
+            .home_packages
+            .insert(home.as_str().unwrap().to_string());
+    }
+    for package in state["activeAccessibilityServices"].as_array().unwrap() {
+        snapshot
+            .active_accessibility_services
+            .insert(package.as_str().unwrap().to_string());
+    }
+    for package in state["activeDeviceAdmins"].as_array().unwrap() {
+        snapshot
+            .active_device_admins
+            .insert(package.as_str().unwrap().to_string());
+    }
+    for package in state["activeVpnServices"].as_array().unwrap() {
+        snapshot
+            .active_vpn_services
+            .insert(package.as_str().unwrap().to_string());
+    }
+    for package in state["packages"].as_array().unwrap() {
+        snapshot.packages.insert(
+            package["package"].as_str().unwrap().to_string(),
+            PackageState {
+                apk_path: package["apkPath"].as_str().map(str::to_string),
+                enabled: package["enabled"].as_bool().unwrap(),
+                disabled: package["disabled"].as_bool().unwrap(),
+            },
+        );
+    }
+    let profile = load_profile(&golden_profile_path()).unwrap();
+    let plan = build_plan(&profile, &snapshot).unwrap();
+    assert_eq!(
+        digest(state),
+        vectors["profile"]["planStateHash"].as_str().unwrap()
+    );
+    assert_eq!(
+        plan.token,
+        vectors["profile"]["applyToken"].as_str().unwrap()
+    );
+    assert_eq!(
+        plan.token,
+        plan_confirmation_token(SERIAL, &digest(&profile.raw), &digest(state),)
+    );
+}
+
+#[test]
+fn snapshot_parses_active_android_roles() {
+    assert_eq!(
+        active_accessibility_services(
+            "com.example.access/.Service:ComponentInfo{com.example.second/.Assist}"
+        ),
+        BTreeSet::from([
+            "com.example.access".to_string(),
+            "com.example.second".to_string()
+        ])
+    );
+    assert_eq!(
+        active_device_admins(
+            "Enabled Device Admins (User 0):\n  com.example.admin/.Receiver:\n    policies:\n\nmPasswordOwner=-1\n",
+        ),
+        BTreeSet::from(["com.example.admin".to_string()])
+    );
+    assert_eq!(
+        active_vpn_services(
+            "ACTIVITY MANAGER SERVICES\n  * ServiceRecord{abc u0 com.example.vpn/.VpnService}\n    packageName=com.example.vpn\n    permission=android.permission.BIND_VPN_SERVICE\n",
+        ),
+        BTreeSet::from(["com.example.vpn".to_string()])
     );
 }
 
@@ -319,6 +454,17 @@ fn profile_validation_accepts_golden_and_rejects_strict_violations() {
     bad_constraints["targetConstraints"] = json!({});
     assert!(smartbox_q2_core::profile::parse_profile(bad_constraints).is_err());
 
+    let mut missing_fingerprint = base.clone();
+    missing_fingerprint["targetConstraints"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fingerprint");
+    assert!(smartbox_q2_core::profile::parse_profile(missing_fingerprint).is_err());
+
+    let mut empty_fingerprint = base.clone();
+    empty_fingerprint["targetConstraints"]["fingerprint"] = json!(" ");
+    assert!(smartbox_q2_core::profile::parse_profile(empty_fingerprint).is_err());
+
     let mut numeric_api = base.clone();
     numeric_api["targetConstraints"]["apiLevel"] = json!(29);
     assert!(smartbox_q2_core::profile::parse_profile(numeric_api).is_ok());
@@ -355,11 +501,32 @@ fn plan_blocks_protected_system_home_ime_and_disabled_packages() {
             is_home_handler: false,
             is_current_home: false,
             is_active_ime: false,
+            is_active_accessibility_service: false,
+            is_active_device_admin: false,
+            is_active_vpn_service: false,
             enabled: true,
         };
         assert!(
             smartbox_q2_core::policy::assert_safe_target(&fact).is_err(),
             "{protected} должен быть защищён"
+        );
+    }
+
+    for (role, blocked) in [("accessibility", 0u8), ("device admin", 1u8), ("VPN", 2u8)] {
+        let fact = smartbox_q2_core::model::PackageFact {
+            name: format!("com.example.role{blocked}"),
+            apk_path: Some("/data/app/x/base.apk".to_string()),
+            is_home_handler: false,
+            is_current_home: false,
+            is_active_ime: false,
+            is_active_accessibility_service: blocked == 0,
+            is_active_device_admin: blocked == 1,
+            is_active_vpn_service: blocked == 2,
+            enabled: true,
+        };
+        assert!(
+            smartbox_q2_core::policy::assert_safe_target(&fact).is_err(),
+            "active {role} must be blocked"
         );
     }
 }
@@ -379,6 +546,24 @@ fn plan_rejects_constraint_mismatch_and_missing_home() {
     let mut snap = snapshot(&shell);
     snap.home_packages.clear();
     assert!(build_plan(&profile, &snap).is_err());
+
+    for source in ["accessibility", "device policy", "activity services"] {
+        let shell = FakeShell::device();
+        {
+            let mut state = shell.state.borrow_mut();
+            match source {
+                "accessibility" => state.incomplete_accessibility_discovery = true,
+                "device policy" => state.incomplete_device_policy_discovery = true,
+                "activity services" => state.incomplete_activity_services_discovery = true,
+                _ => unreachable!(),
+            }
+        }
+        let error = build_plan(&profile, &snapshot(&shell)).unwrap_err();
+        assert!(
+            error.message.contains("активные системные роли"),
+            "incomplete {source} discovery must fail closed"
+        );
+    }
 }
 
 #[test]
@@ -395,6 +580,59 @@ fn apply_wrong_token_changes_nothing_and_creates_no_backup() {
     assert_eq!(shell.state.borrow().mutating_shell_calls, 0);
     assert!(list_backups(data.path()).is_empty());
     assert!(events.is_empty());
+}
+
+#[test]
+fn scan_backups_keeps_valid_entries_and_reports_corrupt_manifests() {
+    let data = TempData::new("backup-scan");
+    let shell = FakeShell::device();
+    let p = plan(&shell);
+    create_backup(data.path(), &p.profile, &p.snapshot, &p.facts).unwrap();
+
+    let corrupt = data
+        .path()
+        .join(device_key(SERIAL, FINGERPRINT))
+        .join("backups")
+        .join("corrupt");
+    fs::create_dir_all(&corrupt).unwrap();
+    fs::write(corrupt.join("manifest.json"), "{not json").unwrap();
+
+    let scan = scan_backups(data.path());
+    assert_eq!(scan.backups.len(), 1);
+    assert_eq!(scan.issues.len(), 1);
+    assert!(scan.issues[0].path.ends_with("manifest.json"));
+}
+
+#[test]
+fn apply_rejects_stale_package_state_before_backup_or_mutation() {
+    let data = TempData::new("stale-package");
+    let shell = FakeShell::device();
+    let p = plan(&shell);
+    {
+        let mut state = shell.state.borrow_mut();
+        let package = state.packages.get_mut("com.example.ads").unwrap();
+        package.1 = false;
+        package.2 = true;
+    }
+
+    let error = apply_plan(&shell, &p, data.path(), Some(&p.token), &mut |_| {}).unwrap_err();
+    assert!(error.message.contains("Состояние устройства изменилось"));
+    assert_eq!(shell.state.borrow().mutating_shell_calls, 0);
+    assert!(list_backups(data.path()).is_empty());
+}
+
+#[test]
+fn apply_rejects_stale_home_state_before_backup_or_mutation() {
+    let data = TempData::new("stale-home");
+    let shell = FakeShell::device();
+    let p = plan(&shell);
+    shell.state.borrow_mut().current_home = "com.android.settings".to_string();
+    assert_ne!(p.token, plan(&shell).token);
+
+    let error = apply_plan(&shell, &p, data.path(), Some(&p.token), &mut |_| {}).unwrap_err();
+    assert!(error.message.contains("Состояние устройства изменилось"));
+    assert_eq!(shell.state.borrow().mutating_shell_calls, 0);
+    assert!(list_backups(data.path()).is_empty());
 }
 
 #[test]
@@ -430,6 +668,30 @@ fn apply_success_writes_manifest_after_each_package_and_is_restorable() {
     assert!(!state.packages["com.example.ads"].1 && state.packages["com.example.ads"].2);
     assert!(!state.packages["com.example.store"].1 && state.packages["com.example.store"].2);
     assert_eq!(state.packages["com.smartbox.home"].1, true);
+}
+
+#[test]
+fn apply_journals_recovery_intent_before_package_mutation() {
+    let data = TempData::new("apply-journal");
+    let shell = FakeShell::device();
+    shell
+        .state
+        .borrow_mut()
+        .panic_after_disable
+        .insert("com.example.ads".to_string());
+    let p = plan(&shell);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = apply_plan(&shell, &p, data.path(), Some(&p.token), &mut |_| {});
+    }));
+    assert!(result.is_err());
+
+    let backup = list_backups(data.path()).remove(0);
+    let manifest = load_backup_manifest(&backup.path.join("manifest.json")).unwrap();
+    assert!(manifest.packages[0].changed);
+    assert!(!manifest.packages[1].changed);
+    let state = shell.state.borrow();
+    assert!(!state.packages["com.example.ads"].1);
 }
 
 #[test]

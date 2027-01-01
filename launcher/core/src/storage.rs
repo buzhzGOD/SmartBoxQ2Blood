@@ -130,3 +130,13 @@ pub fn verification_token(serial: &str, profile_hash: &str, count: usize) -> Str
     hasher.update(count.to_string().as_bytes());
     format!("{:x}", hasher.finalize())[..12].to_uppercase()
 }
+
+pub fn plan_confirmation_token(serial: &str, profile_hash: &str, state_hash: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(serial.as_bytes());
+    hasher.update([0]);
+    hasher.update(profile_hash.as_bytes());
+    hasher.update([0]);
+    hasher.update(state_hash.as_bytes());
+    format!("{:x}", hasher.finalize())[..12].to_uppercase()
+}

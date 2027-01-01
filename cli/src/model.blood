@@ -6,6 +6,9 @@ pub struct PackageFact {
     pub is_home_handler: bool
     pub is_current_home: bool
     pub is_active_ime: bool
+    pub is_active_accessibility_service: bool
+    pub is_active_device_admin: bool
+    pub is_active_vpn_service: bool
     pub enabled: bool
 }
 
@@ -42,6 +45,10 @@ pub struct DeviceSnapshot {
     pub current_home: Option<str>,
     pub home_packages: Vec<str>,
     pub active_ime: Option<str>,
+    pub active_accessibility_services: Vec<str>,
+    pub active_device_admins: Vec<str>,
+    pub active_vpn_services: Vec<str>,
+    pub role_discovery_complete: bool,
     pub packages: Vec<(str, PackageState)>,
 }
 
@@ -82,6 +89,9 @@ pub fn fact_from_snapshot(snapshot: DeviceSnapshot, name: str) -> Option<Package
                 is_home_handler: snapshot.home_packages.clone().contains(name.clone()),
                 is_current_home: snapshot.current_home.clone() == Option.Some(name.clone()),
                 is_active_ime: snapshot.active_ime.clone() == Option.Some(name.clone()),
+                is_active_accessibility_service: snapshot.active_accessibility_services.clone().contains(name.clone()),
+                is_active_device_admin: snapshot.active_device_admins.clone().contains(name.clone()),
+                is_active_vpn_service: snapshot.active_vpn_services.clone().contains(name.clone()),
                 enabled: state.enabled,
             })
         }

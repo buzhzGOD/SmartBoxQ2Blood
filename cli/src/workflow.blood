@@ -72,6 +72,18 @@ pub fn collect_snapshot(adb_exe: str, serial: str) -> Result<DeviceSnapshot, Err
             .None => {}
         }
     }
+    let accessibility_out = shell(adb_exe.clone(), serial.clone(), ["settings", "get", "secure", "enabled_accessibility_services"], false)?
+    let device_policy_out = shell(adb_exe.clone(), serial.clone(), ["dumpsys", "device_policy"], false)?
+    let activity_services_out = shell(adb_exe.clone(), serial.clone(), ["dumpsys", "activity", "services"], false)?
+    let role_discovery_complete = accessibility_out.code == 0
+        && std.text.trim(accessibility_out.stdout.clone()).len() > 0
+        && device_policy_out.code == 0
+        && device_policy_out.stdout.contains("Enabled Device Admins")
+        && activity_services_out.code == 0
+        && activity_services_out.stdout.contains("ACTIVITY MANAGER SERVICES")
+    let accessibility_packages = active_accessibility_services(accessibility_out.stdout.clone())
+    let admin_packages = active_device_admins(device_policy_out.stdout.clone())
+    let vpn_packages = active_vpn_services(activity_services_out.stdout.clone())
     let packages: Vec<(str, PackageState)> = []
     for entry in paths.clone() {
         let name = entry.1.clone()
@@ -93,6 +105,10 @@ pub fn collect_snapshot(adb_exe: str, serial: str) -> Result<DeviceSnapshot, Err
         current_home: current_home,
         home_packages: home_packages,
         active_ime: active_ime,
+        active_accessibility_services: accessibility_packages,
+        active_device_admins: admin_packages,
+        active_vpn_services: vpn_packages,
+        role_discovery_complete: role_discovery_complete,
         packages: packages,
     })
 }
@@ -124,6 +140,112 @@ pub fn read_text(path: str) -> Result<str, Err> needs { std.sys.Fs } {
         std.Malformed { .. } => return Result.Err(data("Некорректный JSON $path"))
     }
     Result.Ok(text)
+}
+
+pub fn plan_state_hash(snapshot: DeviceSnapshot, facts: Vec<PackageFact>) -> Result<str, Err> {
+    let homes = snapshot.home_packages.clone()
+    homes.sort_by { a, b => std.text.cmp(a.clone(), b.clone()) }
+    let home_values: buf<std.json.Value> = std.buf.new()
+    for home in homes {
+        std.buf.push(mut home_values, std.json.Value.Str { value: home.clone() })
+    }
+
+    let package_values: buf<std.json.Value> = std.buf.new()
+    for fact in facts {
+        let package_state: Option<PackageState> = Option.None
+        for entry in snapshot.packages.clone() {
+            if entry.0 == fact.name {
+                package_state = Option.Some(entry.1.clone())
+            }
+        }
+        let state = match package_state {
+            .Some(value) => value,
+            .None => return Result.Err(policy("Пакет ${fact.name} исчез из snapshot при построении token"))
+        }
+        let package = std.json.object()
+        std.json.ObjectBuilder.push(mut package, "package", std.json.Value.Str { value: fact.name.clone() })
+        std.json.ObjectBuilder.push(mut package, "apkPath", option_string(state.apk_path.clone()))
+        std.json.ObjectBuilder.push(mut package, "enabled", std.json.Value.Bool { value: state.enabled })
+        std.json.ObjectBuilder.push(mut package, "disabled", std.json.Value.Bool { value: state.disabled })
+        std.buf.push(mut package_values, std.json.ObjectBuilder.finish(move package))
+    }
+
+    let state = std.json.object()
+    std.json.ObjectBuilder.push(mut state, "fingerprint", std.json.Value.Str { value: snapshot_property(snapshot.clone(), "ro.build.fingerprint") })
+    std.json.ObjectBuilder.push(mut state, "apiLevel", std.json.Value.Str { value: snapshot_property(snapshot.clone(), "ro.build.version.sdk") })
+    std.json.ObjectBuilder.push(mut state, "manufacturer", std.json.Value.Str { value: snapshot_property(snapshot.clone(), "ro.product.manufacturer") })
+    std.json.ObjectBuilder.push(mut state, "model", std.json.Value.Str { value: snapshot_property(snapshot.clone(), "ro.product.model") })
+    std.json.ObjectBuilder.push(mut state, "currentHome", option_string(snapshot.current_home.clone()))
+    std.json.ObjectBuilder.push(mut state, "homePackages", std.json.Value.List { items: home_values })
+    std.json.ObjectBuilder.push(mut state, "activeIme", option_string(snapshot.active_ime.clone()))
+    std.json.ObjectBuilder.push(mut state, "activeAccessibilityServices", strings_json(snapshot.active_accessibility_services.clone()))
+    std.json.ObjectBuilder.push(mut state, "activeDeviceAdmins", strings_json(snapshot.active_device_admins.clone()))
+    std.json.ObjectBuilder.push(mut state, "activeVpnServices", strings_json(snapshot.active_vpn_services.clone()))
+    std.json.ObjectBuilder.push(mut state, "roleDiscoveryComplete", std.json.Value.Bool { value: snapshot.role_discovery_complete })
+    std.json.ObjectBuilder.push(mut state, "packages", std.json.Value.List { items: package_values })
+    Result.Ok(sha256_of_value(std.json.ObjectBuilder.finish(move state)))
+}
+
+test "plan state hash matches shared golden vector" {
+    let snapshot = DeviceSnapshot {
+        serial: "Q2GOLDEN0001",
+        properties: [
+            ("ro.build.fingerprint", "SmartBox/q2/q2:10/Q2.2026/1:user/release-keys"),
+            ("ro.build.version.sdk", "29"),
+            ("ro.product.manufacturer", "SmartBox"),
+            ("ro.product.model", "Q2")
+        ],
+        current_home: Option.Some("com.example.home"),
+        home_packages: ["com.android.launcher3", "com.example.home"],
+        active_ime: Option.Some("com.example.ime"),
+        active_accessibility_services: [],
+        active_device_admins: [],
+        active_vpn_services: [],
+        role_discovery_complete: true,
+        packages: [
+            ("com.example.ads", PackageState {
+                apk_path: Option.Some("/data/app/com.example.ads-1/base.apk"),
+                enabled: true,
+                disabled: false
+            }),
+            ("com.example.store", PackageState {
+                apk_path: Option.Some("/data/app/com.example.store-1/base.apk"),
+                enabled: true,
+                disabled: false
+            })
+        ]
+    }
+    let facts: Vec<PackageFact> = [
+        PackageFact {
+            name: "com.example.ads",
+            apk_path: Option.Some("/data/app/com.example.ads-1/base.apk"),
+            is_home_handler: false,
+            is_current_home: false,
+            is_active_ime: false,
+            is_active_accessibility_service: false,
+            is_active_device_admin: false,
+            is_active_vpn_service: false,
+            enabled: true
+        },
+        PackageFact {
+            name: "com.example.store",
+            apk_path: Option.Some("/data/app/com.example.store-1/base.apk"),
+            is_home_handler: false,
+            is_current_home: false,
+            is_active_ime: false,
+            is_active_accessibility_service: false,
+            is_active_device_admin: false,
+            is_active_vpn_service: false,
+            enabled: true
+        }
+    ]
+    let state_hash = plan_state_hash(snapshot.clone(), facts)?
+    assert state_hash == "1c9f642c31a059c8df6777460bb853f229bce7ff0ee5a7ac550b0873d2aa1183"
+    assert plan_confirmation_token(
+        snapshot.serial.clone(),
+        "e4d93bccc97bc77832790798c57eda4aa8926e21d19d72674b882ea4c676e59d",
+        state_hash
+    ) == "E031AB1C86DD"
 }
 
 pub fn manifest_json(manifest: BackupManifest) -> std.json.Value {

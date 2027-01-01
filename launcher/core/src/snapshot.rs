@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 
 use crate::error::Result;
 use crate::model::{DeviceSnapshot, PackageFact, PackageState, Shell};
-use crate::policy::protection_reason;
+use crate::policy::{protection_reason, PACKAGE_NAME_PATTERN};
 use crate::storage::timestamp;
 
 pub fn package_from_component(text: &str) -> Option<String> {
@@ -17,6 +17,65 @@ pub fn package_from_component(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn package_from_component_token(text: &str) -> Option<String> {
+    let token = text.split_whitespace().last()?;
+    let token = token.rsplit_once('{').map_or(token, |(_, rest)| rest);
+    let token = token.trim_end_matches('}').trim_end_matches(':');
+    let package = token.split_once('/')?.0;
+    PACKAGE_NAME_PATTERN
+        .is_match(package)
+        .then(|| package.to_string())
+}
+
+pub fn active_accessibility_services(output: &str) -> BTreeSet<String> {
+    output
+        .split(':')
+        .filter_map(package_from_component_token)
+        .collect()
+}
+
+pub fn active_device_admins(output: &str) -> BTreeSet<String> {
+    let mut in_admin_section = false;
+    let mut packages = BTreeSet::new();
+    for line in output.lines() {
+        if line.contains("Enabled Device Admins") {
+            in_admin_section = true;
+            continue;
+        }
+        if in_admin_section && line.trim().is_empty() {
+            in_admin_section = false;
+        }
+        if in_admin_section {
+            if let Some(package) = package_from_component_token(line) {
+                packages.insert(package);
+            }
+        }
+    }
+    packages
+}
+
+pub fn active_vpn_services(output: &str) -> BTreeSet<String> {
+    let mut current_package = None;
+    let mut packages = BTreeSet::new();
+    for line in output.lines() {
+        if line.contains("ServiceRecord{") {
+            current_package = package_from_component_token(line);
+        }
+        if let Some((_, package)) = line.split_once("packageName=") {
+            let package = package.trim();
+            if PACKAGE_NAME_PATTERN.is_match(package) {
+                current_package = Some(package.to_string());
+            }
+        }
+        if line.contains("permission=android.permission.BIND_VPN_SERVICE") {
+            if let Some(package) = &current_package {
+                packages.insert(package.clone());
+            }
+        }
+    }
+    packages
 }
 
 fn property_value(shell: &dyn Shell, name: &str) -> Result<String> {
@@ -117,6 +176,30 @@ pub fn collect_snapshot(shell: &dyn Shell, serial: &str) -> Result<DeviceSnapsho
         .stdout;
     let active_ime = package_from_component(&active_ime_output);
     let handlers = home_handlers(shell)?;
+    let accessibility_result = shell.shell(
+        &[
+            "settings",
+            "get",
+            "secure",
+            "enabled_accessibility_services",
+        ],
+        false,
+    )?;
+    let device_policy_result = shell.shell(&["dumpsys", "device_policy"], false)?;
+    let activity_services_result = shell.shell(&["dumpsys", "activity", "services"], false)?;
+    let role_discovery_complete = accessibility_result.returncode == 0
+        && !accessibility_result.stdout.trim().is_empty()
+        && device_policy_result.returncode == 0
+        && device_policy_result
+            .stdout
+            .contains("Enabled Device Admins")
+        && activity_services_result.returncode == 0
+        && activity_services_result
+            .stdout
+            .contains("ACTIVITY MANAGER SERVICES");
+    let active_accessibility_services = active_accessibility_services(&accessibility_result.stdout);
+    let active_device_admins = active_device_admins(&device_policy_result.stdout);
+    let active_vpn_services = active_vpn_services(&activity_services_result.stdout);
 
     let packages = paths
         .into_iter()
@@ -140,6 +223,10 @@ pub fn collect_snapshot(shell: &dyn Shell, serial: &str) -> Result<DeviceSnapsho
         current_home,
         home_packages: handlers,
         active_ime,
+        active_accessibility_services,
+        active_device_admins,
+        active_vpn_services,
+        role_discovery_complete,
         packages,
     })
 }
@@ -169,6 +256,10 @@ pub fn snapshot_json(snapshot: &DeviceSnapshot, adb_version: &str) -> Value {
         "currentHomePackage": snapshot.current_home,
         "homePackages": snapshot.home_packages,
         "activeImePackage": snapshot.active_ime,
+        "activeAccessibilityServices": snapshot.active_accessibility_services,
+        "activeDeviceAdmins": snapshot.active_device_admins,
+        "activeVpnServices": snapshot.active_vpn_services,
+        "roleDiscoveryComplete": snapshot.role_discovery_complete,
         "packages": packages,
     })
 }
@@ -182,6 +273,9 @@ pub fn fact_for(snapshot: &DeviceSnapshot, name: &str) -> Option<PackageFact> {
         is_home_handler: snapshot.home_packages.contains(name),
         is_current_home: snapshot.current_home.as_deref() == Some(name),
         is_active_ime: snapshot.active_ime.as_deref() == Some(name),
+        is_active_accessibility_service: snapshot.active_accessibility_services.contains(name),
+        is_active_device_admin: snapshot.active_device_admins.contains(name),
+        is_active_vpn_service: snapshot.active_vpn_services.contains(name),
         enabled: state.enabled,
     })
 }
